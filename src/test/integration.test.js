@@ -245,6 +245,29 @@ test('stages new cards and permits more than seven cards in a grid cell', async 
   assert.deepEqual(latest.filter(card => card.cell === null).map(card => card.id), [created.id]);
 });
 
+test('archives checked cards in the grid and Staging and compacts affected cells', async t => {
+  const { request } = await fixture(t);
+  const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
+  const create = async () => (await post('cards/quick-add', {}, 201)).id;
+  const gridChecked = await create();
+  const gridUnchecked = await create();
+  const stagedChecked = await create();
+  const stagedUnchecked = await create();
+  await post(`cards/${gridChecked}/move`, { cell: 0 });
+  await post(`cards/${gridUnchecked}/move`, { cell: 0 });
+  assert.deepEqual(await post('archive-checked'), { count: 0 });
+  await post(`cards/${gridChecked}/selection`, { selected: true });
+  await post(`cards/${stagedChecked}/selection`, { selected: true });
+
+  assert.deepEqual(await post('archive-checked'), { count: 2 });
+  const { cards } = await request('state');
+  assert.deepEqual(cards.filter(card => card.archived).map(card => card.id), [gridChecked, stagedChecked]);
+  assert.ok(cards.every(card => !card.selected));
+  assert.equal(cards.find(card => card.id === gridUnchecked).position, 0);
+  assert.equal(cards.find(card => card.id === stagedUnchecked).cell, null);
+  assert.deepEqual(await post('archive-checked'), { count: 0 });
+});
+
 test('persists staging order across reloads, moves, and archival', async t => {
   const { request, restart } = await fixture(t);
   const post = (path, body, expected) => request(path, { method: 'POST', body, expected });

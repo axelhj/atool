@@ -355,6 +355,7 @@ function renderBoard() {
     placeCardNodes(cell, cards);
   });
   const count = active.filter(card => card.selected).length;
+  byId('archive-checked').disabled = count === 0;
   byId('export').disabled = count === 0;
   byId('export').textContent = count ? 'Export selected (' + count + ')' : 'Export selected';
 }
@@ -932,6 +933,12 @@ cardForm.addEventListener('submit', event => {
     report(status, 'Saved ' + data.title + '.');
   }, editorStatus);
 });
+
+byId('archive-checked').addEventListener('click', () => run(async () => {
+  const { count } = await api('archive-checked', 'POST');
+  await refresh();
+  if (count) report(status, count === 1 ? 'Card moved to the archive.' : count + ' cards moved to the archive.');
+}));
 
 byId('archive-card').addEventListener('click', () => {
   const id = editingId;

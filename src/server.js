@@ -126,6 +126,9 @@ export function createApp({
         await readJson(request);
         return json(store.exportSelected(exportRoot), 201);
       }
+      if (method === 'POST' && path === '/api/archive-checked') {
+        return json({ count: store.archiveChecked() });
+      }
       const card = /^\/api\/cards\/([1-9]\d*)(?:\/(title|move|selection|archive|images)(?:\/([1-9]\d*))?)?$/.exec(path);
       if (card) {
         const [, number, action, image] = card;

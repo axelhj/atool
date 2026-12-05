@@ -263,14 +263,14 @@ export function openStore(filename) {
     });
   }
 
-  function cellIds(cell, excluded) {
+  function cellIds(cell, excluded = null) {
     if (cell === null) {
       return db.prepare(`SELECT cards.id FROM cards LEFT JOIN staging_order ON staging_order.card_id = cards.id
-        WHERE cards.cell IS NULL AND cards.archived = 0 AND cards.id <> ?
+        WHERE cards.cell IS NULL AND cards.archived = 0 AND cards.id IS NOT ?
         ORDER BY staging_order.position IS NULL, staging_order.position, cards.id`)
         .all(excluded).map(row => row.id);
     }
-    return db.prepare('SELECT id FROM cards WHERE cell = ? AND id <> ? ORDER BY position').all(cell, excluded)
+    return db.prepare('SELECT id FROM cards WHERE cell = ? AND id IS NOT ? ORDER BY position').all(cell, excluded)
       .map(row => row.id);
   }
 
@@ -320,13 +320,28 @@ export function openStore(filename) {
     });
   }
 
+  function archiveCard(id) {
+    db.prepare('DELETE FROM staging_order WHERE card_id = ?').run(id);
+    db.prepare('UPDATE cards SET archived = 1, selected = 0, cell = NULL, position = NULL WHERE id = ?').run(id);
+  }
+
+  function archiveChecked() {
+    return transaction(() => {
+      const cards = db.prepare('SELECT id, cell FROM cards WHERE archived = 0 AND selected = 1').all();
+      for (const { id } of cards) archiveCard(id);
+      const cells = new Set(cards.map(card => card.cell));
+      cells.delete(null);
+      for (const cell of cells) place(cell, cellIds(cell));
+      return cards.length;
+    });
+  }
+
   function setArchived(id, archived) {
     transaction(() => {
       const card = getCard(id);
       if (Boolean(card.archived) === archived) return;
       if (archived) {
-        db.prepare('DELETE FROM staging_order WHERE card_id = ?').run(id);
-        db.prepare('UPDATE cards SET archived = 1, selected = 0, cell = NULL, position = NULL WHERE id = ?').run(id);
+        archiveCard(id);
         if (card.cell !== null) place(card.cell, cellIds(card.cell, id));
       } else {
         db.prepare('UPDATE cards SET archived = 0 WHERE id = ?').run(id);
@@ -417,7 +432,7 @@ export function openStore(filename) {
   }
 
   return {
-    snapshot, createBlankCard, renameCard, saveCard, importCards, moveCard, selectCard, setArchived,
+    snapshot, createBlankCard, renameCard, saveCard, importCards, moveCard, selectCard, setArchived, archiveChecked,
     addImage, getImage, backfillLinkedImage, removeImage, receiptMarkdown, exportSelected, close: () => db.close(),
   };
 }
