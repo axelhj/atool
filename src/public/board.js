@@ -1,4 +1,4 @@
-import { CARD_TYPES, COLUMNS, ROWS, CELL_LIMIT } from './markdown.js';
+import { CARD_TYPES, COLUMNS, ROWS } from './markdown.js';
 import { searchCards } from './search.js';
 import { linkedPngPaths, relativeImportPath } from './png-links.js';
 
@@ -6,6 +6,8 @@ const byId = id => document.getElementById(id);
 const board = byId('board');
 const boardLayout = byId('board-layout');
 const toolbar = document.querySelector('.board-page > .toolbar');
+const cardFilter = byId('card-filter');
+const openCardFilter = byId('open-card-filter');
 const staging = byId('staging');
 const stagingCards = byId('staging-cards');
 const actions = byId('actions');
@@ -33,6 +35,7 @@ const cardDragType = 'application/x-atool-card';
 let state = { cards: [], relations: [], images: [], receipt: null };
 let cardsById = new Map();
 let renderedCards = new Map();
+const hiddenCardTypes = new Set();
 let editingId = null;
 let draftRelations = [];
 let pickedRelation = null;
@@ -53,7 +56,6 @@ let actionQueue = Promise.resolve();
 
 boardLayout.style.setProperty('--board-columns', COLUMNS);
 boardLayout.style.setProperty('--board-rows', ROWS);
-boardLayout.style.setProperty('--cell-limit', CELL_LIMIT);
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -121,6 +123,7 @@ function createCard(card, relations, images) {
   node.id = 'card-' + card.id;
   node.tabIndex = -1;
   node.dataset.cardId = card.id;
+  node.hidden = hiddenCardTypes.has(card.type);
   node.classList.toggle('selected', Boolean(card.selected));
   node.draggable = true;
   node.addEventListener('dragstart', event => {
@@ -193,6 +196,11 @@ function createRelationItem(relation) {
     if (card.archived) openArchive();
     const target = byId('card-' + card.id);
     if (!target) return;
+    if (target.hidden) {
+      keepBoardScroll(() => report(status, card.title + ' is hidden by the card type filter.'));
+      openCardFilter.focus({ preventScroll: true });
+      return;
+    }
 
     document.documentElement.style.scrollPaddingTop = toolbar.offsetHeight + 'px';
     const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -335,7 +343,7 @@ function renderBoard() {
   }
   renderedCards = nextRendered;
   placeCardNodes(stagingCards, staged);
-  staging.hidden = staged.length === 0;
+  updateStagingVisibility();
   cells.forEach((cards, index) => {
     let cell = board.children[index];
     if (!cell) {
@@ -356,6 +364,10 @@ function placeCardNodes(container, nodes) {
     const current = container.children[position];
     if (current !== node) container.insertBefore(node, current ?? null);
   });
+}
+
+function updateStagingVisibility() {
+  staging.hidden = ![...stagingCards.children].some(node => !node.hidden);
 }
 
 function renderReceipt() {
@@ -427,7 +439,7 @@ function applyCardMove(id, { from, cells }) {
       Object.assign(cardsById.get(cardId), { cell, position: cell === null ? null : position });
     });
   }
-  staging.hidden = !stagingCards.childElementCount;
+  updateStagingVisibility();
   return true;
 }
 
@@ -592,7 +604,8 @@ openActions.addEventListener('click', () => setActions(actions.hidden, true));
 byId('close-actions').addEventListener('click', () => setActions(false, true));
 byId('close-receipt').addEventListener('click', () => { receiptPanel.hidden = true; });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.defaultPrevented || archive.open || cardViewer.open || imageViewer.open) return;
+  if (event.key !== 'Escape' || event.defaultPrevented || archive.open || cardViewer.open || imageViewer.open ||
+      cardFilter.matches(':popover-open')) return;
   const inEditor = editor.contains(event.target);
   if (!inEditor && !actions.hidden) setActions(false, true);
   else if (!inEditor && !receiptPanel.hidden) receiptPanel.hidden = true;
@@ -609,7 +622,37 @@ byId('export').addEventListener('click', () => {
   });
 });
 
-for (const type of CARD_TYPES) cardType.add(new Option(type, type));
+function positionCardFilter() {
+  const { left, bottom } = openCardFilter.getBoundingClientRect();
+  cardFilter.style.setProperty('--card-filter-left', left + 'px');
+  cardFilter.style.setProperty('--card-filter-top', bottom + 6 + 'px');
+}
+
+cardFilter.addEventListener('beforetoggle', event => {
+  if (event.newState === 'open') positionCardFilter();
+});
+window.addEventListener('resize', () => {
+  if (cardFilter.matches(':popover-open')) positionCardFilter();
+});
+
+for (const type of CARD_TYPES) {
+  cardType.add(new Option(type, type));
+  const label = element('label');
+  const checkbox = element('input');
+  checkbox.type = 'checkbox';
+  checkbox.addEventListener('change', () => {
+    if (checkbox.checked) hiddenCardTypes.add(type);
+    else hiddenCardTypes.delete(type);
+    keepBoardScroll(() => {
+      for (const { card, node } of renderedCards.values()) {
+        if (card.type === type) node.hidden = checkbox.checked;
+      }
+      updateStagingVisibility();
+    });
+  });
+  label.append(checkbox, type);
+  cardFilter.append(label);
+}
 
 function openEditor(card, relations) {
   editingId = card.id;

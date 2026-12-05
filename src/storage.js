@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, unlinkSync, rmdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import {
-  CARD_TYPES, COLUMNS, ROWS, CELL_LIMIT, InputError, inline, parseMarkdown,
+  CARD_TYPES, COLUMNS, ROWS, InputError, inline, parseMarkdown,
   relationEdge, validateCard, validateRelation, writeMarkdown,
 } from './markdown.js';
 import { validatePng } from './png.js';
@@ -21,7 +21,7 @@ function cardTable(name) {
       title TEXT NOT NULL UNIQUE CHECK (length(title) > 0),
       text TEXT NOT NULL,
       cell INTEGER CHECK (cell BETWEEN 0 AND ${CELL_COUNT - 1}),
-      position INTEGER CHECK (position BETWEEN 0 AND ${CELL_LIMIT - 1}),
+      position INTEGER CHECK (position >= 0),
       selected INTEGER NOT NULL DEFAULT 0 CHECK (selected IN (0, 1)),
       archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
       CHECK (
@@ -34,10 +34,11 @@ function cardTable(name) {
 function migrateBoard(db) {
   db.exec('PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;');
   try {
-    if (db.prepare('PRAGMA user_version').get().user_version === 0) {
+    const version = db.prepare('PRAGMA user_version').get().user_version;
+    if (version < 2) {
       if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cards'").get()) {
-        db.exec(`
-          ${cardTable('new_cards')}
+        db.exec(cardTable('new_cards'));
+        if (version === 0) db.exec(`
           WITH mapped AS (
             SELECT *, (cell / 10) * ${COLUMNS} + (cell % 10) / 2 AS new_cell
             FROM cards
@@ -46,17 +47,21 @@ function migrateBoard(db) {
             FROM mapped
           )
           INSERT INTO new_cards (id, type, title, text, cell, position, selected, archived)
-          SELECT id, type, title, text,
-            CASE WHEN new_position < ${CELL_LIMIT} THEN new_cell END,
-            CASE WHEN new_cell IS NOT NULL AND new_position < ${CELL_LIMIT} THEN new_position END,
-            selected, archived
+          SELECT id, type, title, text, new_cell,
+            CASE WHEN new_cell IS NOT NULL THEN new_position END, selected, archived
           FROM ordered;
+        `);
+        else db.exec(`
+          INSERT INTO new_cards (id, type, title, text, cell, position, selected, archived)
+          SELECT id, type, title, text, cell, position, selected, archived FROM cards;
+        `);
+        db.exec(`
           DROP TABLE cards;
           ALTER TABLE new_cards RENAME TO cards;
         `);
         if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Card migration would break a relationship or attachment.');
       }
-      db.exec('PRAGMA user_version = 1;');
+      db.exec('PRAGMA user_version = 2;');
     }
     db.exec('COMMIT;');
   } catch (error) {
@@ -286,7 +291,6 @@ export function openStore(filename) {
         cells[0].ids = cellIds(cell, 0);
         return { from: card.cell, cells };
       }
-      if (cell !== null && destination.length >= CELL_LIMIT) throw new InputError('This cell already has seven cards.', 409);
       const index = beforeId == null ? destination.length : destination.indexOf(beforeId);
       if (index === -1) throw new InputError('The target card is no longer in that cell.', 409);
       destination.splice(index, 0, id);

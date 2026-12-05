@@ -224,7 +224,7 @@ test('persists editing, selection, movement, relationships and images and export
   assert.equal((await request('state')).relations.length, 0);
 });
 
-test('stages new cards and enforces seven cards per cell on a full 5-by-6 grid', async t => {
+test('stages new cards and permits more than seven cards in a grid cell', async t => {
   const { request } = await fixture(t);
   const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
   const files = Array.from({ length: 211 }, (_, index) => ({
@@ -237,12 +237,12 @@ test('stages new cards and enforces seven cards per cell on a full 5-by-6 grid',
     await post('cards/' + entry.cardId + '/move', { cell: Math.floor(index / 7) });
   }
   const stagedId = entries.at(-1).cardId;
-  await post('cards/' + stagedId + '/move', { cell: 29 }, 409);
+  await post('cards/' + stagedId + '/move', { cell: 29 });
   await post('cards/' + stagedId + '/move', { cell: 30 }, 400);
   const created = await post('cards', { type: 'Plan', title: 'Another staged card', text: '' }, 201);
   const latest = (await request('state')).cards;
-  assert.equal(latest.filter(card => card.cell === 29).length, 7);
-  assert.deepEqual(latest.filter(card => card.cell === null).map(card => card.id), [stagedId, created.id]);
+  assert.deepEqual(latest.filter(card => card.cell === 29).map(card => card.position), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(latest.filter(card => card.cell === null).map(card => card.id), [created.id]);
 });
 
 test('persists staging order across reloads, moves, and archival', async t => {
@@ -294,12 +294,39 @@ test('migrates existing board positions, selections, relationships and images wi
   });
   const state = await request('state');
   assert.equal(state.cards.length, 9);
-  assert.deepEqual(state.cards.filter(card => card.cell === 24).map(card => card.position), [0, 1, 2, 3, 4, 5, 6]);
-  assert.equal(state.cards.find(card => card.id === 8).cell, null);
+  assert.deepEqual(state.cards.filter(card => card.cell === 24).map(card => card.position), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(state.cards.find(card => card.id === 8).cell, 24);
   assert.equal(state.cards.find(card => card.id === 8).selected, 1);
   assert.equal(state.cards.find(card => card.id === 9).archived, 1);
   assert.deepEqual(state.relations, [{ superior: 1, subordinate: 8, label: 'includes' }]);
   assert.deepEqual(Buffer.from(await (await raw('/api/images/1')).arrayBuffer()), Buffer.from(png, 'base64'));
   await restart();
   assert.deepEqual(await request('state'), state);
+});
+
+test('removes the position limit from an existing grid without changing its staging order', async t => {
+  const { request } = await fixture(t, database => {
+    const db = new DatabaseSync(database);
+    db.exec(`
+      PRAGMA user_version = 1;
+      CREATE TABLE cards (
+        id INTEGER PRIMARY KEY, type TEXT NOT NULL, title TEXT NOT NULL UNIQUE,
+        text TEXT NOT NULL, cell INTEGER, position INTEGER CHECK (position BETWEEN 0 AND 6),
+        selected INTEGER NOT NULL, archived INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE staging_order (
+        card_id INTEGER PRIMARY KEY REFERENCES cards(id), position INTEGER NOT NULL
+      ) STRICT;
+    `);
+    const insert = db.prepare("INSERT INTO cards VALUES (?, 'Plan', ?, '', ?, ?, 0, 0)");
+    for (let id = 1; id <= 7; id++) insert.run(id, 'In cell ' + id, 4, id - 1);
+    insert.run(8, 'Staged first', null, null);
+    insert.run(9, 'Staged second', null, null);
+    db.exec('INSERT INTO staging_order VALUES (9, 0), (8, 1);');
+    db.close();
+  });
+  const state = await request('state');
+  assert.deepEqual(state.cards.filter(card => card.cell === null).map(card => card.id), [9, 8]);
+  await request('cards/8/move', { method: 'POST', body: { cell: 4 } });
+  assert.equal((await request('state')).cards.find(card => card.id === 8).position, 7);
 });

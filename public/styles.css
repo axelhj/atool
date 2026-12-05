@@ -51,6 +51,22 @@ button.primary { color: white; background: var(--blue); border-color: var(--blue
   margin-left: auto;
 }
 .drop-hint { text-align: right; color: var(--muted); }
+#card-filter {
+  position: fixed;
+  inset: auto;
+  top: var(--card-filter-top);
+  left: clamp(.5rem, var(--card-filter-left), calc(100vw - 11.5rem));
+  width: min(11rem, calc(100vw - 1rem));
+  max-height: calc(100dvh - var(--card-filter-top) - .5rem);
+  margin: 0;
+  padding: .6rem;
+  overflow: auto;
+  border: 1px solid var(--blue);
+  background: white;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 16%);
+}
+#card-filter p { margin-bottom: .3rem; font-weight: 650; }
+#card-filter label { display: flex; padding: .2rem 0; cursor: pointer; }
 .drawer {
   position: fixed;
   inset-block: 0;
@@ -105,10 +121,9 @@ main { padding: .75rem 1rem 1rem; }
 .error { color: #9c2323; }
 .board-scroll {
   --card-width: 9.5rem;
-  --card-slot: 6rem;
   --cell-padding: .25rem;
   --card-gap: .25rem;
-  --cell-height: calc(.3 * (var(--cell-limit) * var(--card-slot) + (var(--cell-limit) - 1) * var(--card-gap) + 2 * var(--cell-padding) + 2px));
+  --cell-height: 13.25rem;
   overflow: auto;
 }
 #staging {

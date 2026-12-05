@@ -2,7 +2,6 @@ export const CARD_TYPES = ['Plan', 'Plan step', 'Policy', 'Issue', 'Article'];
 export const DIRECTIONS = ['subordinate', 'superior'];
 export const COLUMNS = 5;
 export const ROWS = 6;
-export const CELL_LIMIT = 7;
 
 export class InputError extends Error {
   constructor(message, status = 400) {

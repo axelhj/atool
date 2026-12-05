@@ -16,7 +16,7 @@ The structured markdown bears this format, where | is alternation and <x> is inl
 ---
 <The text>
 
-The frontend displays a fixed grid of 5 columns by 6 rows. Each cell holds up to 7 cards. Cards wrap within each cell, and a row grows when its cards need more room. Cards can be dragged between cells using the mouse.
+The frontend displays a fixed grid of 5 columns by 6 rows. Cards wrap within each cell, and a row grows when its cards need more room. Cards can be dragged between cells using the mouse. The Filter can temporarily hide checked card types.
 The purpose of moving items between cells is to better read and overview the cards.
 The cards can be toggled as selected. Selected cards can be written into a folder along with an INDEX.md that lists the currently written files. The current
 frontend state along with all articles/cards are also persisted in the DB as UTF-8 data. Deleted items move to the archived state.
@@ -24,7 +24,7 @@ Along with any cards can be attached png images. Attatched images are associated
 The application has a menu where the archive (removed items) can be opened from. There is a markdown editor for adding/updating cards. The title is edited separately,
 related cards (a relation always has the direction where one card is superiod and one card is subordinate) are added or removed by drag and drop or by a search widget
 (input with dropdown). The search is fuzzy. New cards can be dropped in as markdown files. Wrong syntax is rejected; which files were accepted and which were rejected on
-drop (after being validated by the backend side) is clearly indicated on the interface. RECEIPT.md can be written out using a button. New cards appear in Staging above the grid and can be dragged into any cell with room. Staging is hidden when empty.
+drop (after being validated by the backend side) is clearly indicated on the interface. RECEIPT.md can be written out using a button. New cards appear in Staging above the grid and can be dragged into any cell. Staging is hidden when empty.
 Any data is validated on write to the DB. THe structured markdown format (the text representation) is parsed and written with a
 strict syntax defined in the code.
 The application is implemented as plain javascript with a separated stylesheet. The style is
