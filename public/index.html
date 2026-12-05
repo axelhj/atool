@@ -12,6 +12,7 @@
     <button id="open-actions" type="button" aria-controls="actions" aria-expanded="false"><span aria-hidden="true">☰</span> Actions</button>
     <h1>Atool</h1>
     <a href="/graph">Relationship graph</a>
+    <a href="/help">Help</a>
     <p class="drop-hint">Drop Markdown files onto the board.</p>
   </header>
   <aside id="actions" class="drawer drawer-left" aria-labelledby="actions-heading" hidden>
@@ -42,6 +43,19 @@
     <p id="receipt-summary"></p>
     <ul id="results"></ul>
     <a class="button" href="/api/receipt" download="RECEIPT.md">Save RECEIPT.md</a>
+    <section class="format-help" aria-labelledby="format-heading">
+      <h3 id="format-heading">Markdown format</h3>
+      <pre><code id="format-example"># Plan Release checklist
+- Related item: verify-import subordinate includes
+---
+Verify the Markdown drop and the relationship graph.</code></pre>
+      <ol>
+        <li>Start with <code>#</code>, a card type, and its title or step ID. Use <code>Plan</code>, <code>Plan step</code>, <code>Policy</code>, <code>Issue</code>, or <code>Article</code>.</li>
+        <li>Add a <code>- Related item:</code> line for each link. Give the other card’s exact title, its direction (<code>subordinate</code> or <code>superior</code>), and a label. Here, <code>verify-import</code> is subordinate to <code>Release checklist</code>.</li>
+        <li>Put three hyphens on their own line after the heading and any links.</li>
+        <li>Write the card’s Markdown body below that line. Import linked cards together if they are new.</li>
+      </ol>
+    </section>
   </aside>
   <main>
     <p id="status" role="status"></p>

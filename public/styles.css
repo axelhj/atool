@@ -78,6 +78,13 @@ button.primary { color: white; background: var(--blue); border-color: var(--blue
 .action-stats dl > div { display: flex; justify-content: space-between; gap: .5rem; }
 .action-stats dt { overflow-wrap: anywhere; }
 .action-stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+.format-help { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: .75rem; }
+.format-help h3 { font-size: 1rem; margin: 0; }
+.format-help pre { padding: .6rem; white-space: pre-wrap; border: 1px solid var(--line); background: var(--light-blue); }
+.format-help ol { padding-left: 1.4rem; }
+.format-help li + li { margin-top: .55rem; }
+.help-content { max-width: 62ch; margin-inline: auto; padding-top: 1.5rem; }
+.help-content p { margin-top: .9rem; }
 
 .file-button { position: relative; }
 .file-button input { position: absolute; width: 1px; height: 1px; opacity: 0; }

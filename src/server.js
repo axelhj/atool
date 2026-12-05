@@ -12,6 +12,7 @@ const javascriptType = 'text/javascript; charset=utf-8';
 const assets = new Map([
   ['/', ['public/index.html', 'text/html; charset=utf-8']],
   ['/graph', ['public/graph.html', 'text/html; charset=utf-8']],
+  ['/help', ['public/help.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['public/styles.css', 'text/css; charset=utf-8']],
   ['/board.js', ['src/public/board.js', javascriptType]],
   ['/graph.js', ['src/public/graph.js', javascriptType]],

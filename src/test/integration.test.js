@@ -84,6 +84,18 @@ test('serves app assets, imports examples and records a mixed batch receipt', as
   assert.match(await download.text(), /## Accepted \(5\)[\s\S]+## Rejected \(5\)/);
 });
 
+test('links the Help page and shows a valid annotated Markdown example in the results drawer', async t => {
+  const { raw } = await fixture(t);
+  const board = await (await raw('/')).text();
+  assert.match(board, /href="\/graph">Relationship graph<\/a>\s*<a href="\/help">Help<\/a>/);
+  const example = /<code id="format-example">([\s\S]+?)<\/code>/.exec(board)[1];
+  assert.equal(parseMarkdown(example).relations[0].direction, 'subordinate');
+  const help = await raw('/help');
+  assert.equal(help.status, 200);
+  const guide = [...(await help.text()).matchAll(/<p>(.*?)<\/p>/g)].map(match => match[1]).join(' ');
+  assert.equal(guide.trim().split(/\s+/).length, 150);
+});
+
 test('persists editing, selection, movement, relationships and images and exports matching files', async t => {
   const { request, raw, restart } = await fixture(t);
   const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
