@@ -406,7 +406,9 @@ function setDropTarget(target, card = null, side) {
 
 function applyCardMove(id, { from, cells }) {
   if (!cells || cardsById.get(id)?.cell !== from) return false;
-  const changes = cells.map(({ cell, ids }) => ({ cell, ids, container: board.children[cell] }));
+  const changes = cells.map(({ cell, ids }) => ({
+    cell, ids, container: cell === null ? stagingCards : board.children[cell],
+  }));
   const expected = new Set([id]);
   for (const { container } of changes) {
     for (const node of container.children) expected.add(Number(node.dataset.cardId));
@@ -422,7 +424,7 @@ function applyCardMove(id, { from, cells }) {
   for (const { cell, ids, container } of changes) {
     placeCardNodes(container, ids.map(cardId => byId('card-' + cardId)));
     ids.forEach((cardId, position) => {
-      Object.assign(cardsById.get(cardId), { cell, position });
+      Object.assign(cardsById.get(cardId), { cell, position: cell === null ? null : position });
     });
   }
   staging.hidden = !stagingCards.childElementCount;
@@ -431,30 +433,31 @@ function applyCardMove(id, { from, cells }) {
 
 function insertionSideFor(event, card) {
   const bounds = card.getBoundingClientRect();
+  if (card.parentElement === stagingCards) return event.clientX < bounds.left + bounds.width / 2 ? 'before' : 'after';
   return event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after';
 }
 
 function highlightCell(event) {
-  const cell = event.target.closest('.cell');
+  const cell = event.target.closest('.cell, #staging');
   if (!cell || !draggedCard) return;
   event.preventDefault();
   event.dataTransfer.dropEffect = 'move';
   const card = event.target.closest('.card');
   setDropTarget(cell, card, card ? insertionSideFor(event, card) : undefined);
 }
-board.addEventListener('dragenter', highlightCell);
-board.addEventListener('dragover', highlightCell);
-board.addEventListener('dragleave', event => {
-  const cell = event.target.closest('.cell');
+boardLayout.addEventListener('dragenter', highlightCell);
+boardLayout.addEventListener('dragover', highlightCell);
+boardLayout.addEventListener('dragleave', event => {
+  const cell = event.target.closest('.cell, #staging');
   if (cell && cell === dropTarget && !cell.contains(event.relatedTarget)) setDropTarget(null);
 });
-board.addEventListener('drop', event => {
-  const cell = event.target.closest('.cell');
+boardLayout.addEventListener('drop', event => {
+  const cell = event.target.closest('.cell, #staging');
   if (!cell || !draggedCard) return;
   event.preventDefault();
   setDropTarget(null);
   const id = Number(event.dataTransfer.getData(cardDragType));
-  const destination = Number(cell.dataset.cell);
+  const destination = cell === staging ? null : Number(cell.dataset.cell);
   const target = event.target.closest('.card');
   const before = target && insertionSideFor(event, target) === 'after' ? target.nextElementSibling : target;
   run(async () => {

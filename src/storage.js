@@ -74,6 +74,10 @@ export function openStore(filename) {
   db.exec(`
     ${cardTable('cards')}
     CREATE INDEX IF NOT EXISTS board_order ON cards (cell, position);
+    CREATE TABLE IF NOT EXISTS staging_order (
+      card_id INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL CHECK (position >= 0)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS relations (
       superior INTEGER NOT NULL REFERENCES cards(id),
       subordinate INTEGER NOT NULL REFERENCES cards(id),
@@ -110,7 +114,9 @@ export function openStore(filename) {
 
   function snapshot() {
     return {
-      cards: db.prepare('SELECT * FROM cards ORDER BY archived, cell, position, id').all(),
+      cards: db.prepare(`SELECT cards.* FROM cards LEFT JOIN staging_order ON staging_order.card_id = cards.id
+        ORDER BY cards.archived, cards.cell, cards.position, staging_order.position IS NULL,
+          staging_order.position, cards.id`).all(),
       relations: db.prepare('SELECT * FROM relations ORDER BY superior, subordinate, label').all(),
       images: db.prepare('SELECT id, card_id, name FROM images ORDER BY id').all(),
       receipt: JSON.parse(db.prepare("SELECT value FROM metadata WHERE key = 'receipt'").get()?.value ?? 'null'),
@@ -253,6 +259,12 @@ export function openStore(filename) {
   }
 
   function cellIds(cell, excluded) {
+    if (cell === null) {
+      return db.prepare(`SELECT cards.id FROM cards LEFT JOIN staging_order ON staging_order.card_id = cards.id
+        WHERE cards.cell IS NULL AND cards.archived = 0 AND cards.id <> ?
+        ORDER BY staging_order.position IS NULL, staging_order.position, cards.id`)
+        .all(excluded).map(row => row.id);
+    }
     return db.prepare('SELECT id FROM cards WHERE cell = ? AND id <> ? ORDER BY position').all(cell, excluded)
       .map(row => row.id);
   }
@@ -263,16 +275,18 @@ export function openStore(filename) {
   }
 
   function moveCard(id, cell, beforeId) {
-    if (!Number.isInteger(cell) || cell < 0 || cell >= CELL_COUNT) throw new InputError('Invalid board cell.');
+    if (cell !== null && (!Number.isInteger(cell) || cell < 0 || cell >= CELL_COUNT)) {
+      throw new InputError('Invalid board cell.');
+    }
     return transaction(() => {
       const card = getCard(id, true);
       const destination = cellIds(cell, id);
       const cells = [{ cell, ids: destination }];
       if (beforeId === id && cell === card.cell) {
-        destination.splice(card.position, 0, id);
+        cells[0].ids = cellIds(cell, 0);
         return { from: card.cell, cells };
       }
-      if (destination.length >= CELL_LIMIT) throw new InputError('This cell already has seven cards.', 409);
+      if (cell !== null && destination.length >= CELL_LIMIT) throw new InputError('This cell already has seven cards.', 409);
       const index = beforeId == null ? destination.length : destination.indexOf(beforeId);
       if (index === -1) throw new InputError('The target card is no longer in that cell.', 409);
       destination.splice(index, 0, id);
@@ -281,7 +295,15 @@ export function openStore(filename) {
         place(card.cell, remaining);
         cells.push({ cell: card.cell, ids: remaining });
       }
-      place(cell, destination);
+      if (cell === null) {
+        db.prepare('UPDATE cards SET cell = NULL, position = NULL WHERE id = ?').run(id);
+        const order = db.prepare(`INSERT INTO staging_order (card_id, position) VALUES (?, ?)
+          ON CONFLICT (card_id) DO UPDATE SET position = excluded.position`);
+        destination.forEach((cardId, position) => order.run(cardId, position));
+      } else {
+        if (card.cell === null) db.prepare('DELETE FROM staging_order WHERE card_id = ?').run(id);
+        place(cell, destination);
+      }
       return { from: card.cell, cells };
     });
   }
@@ -299,6 +321,7 @@ export function openStore(filename) {
       const card = getCard(id);
       if (Boolean(card.archived) === archived) return;
       if (archived) {
+        db.prepare('DELETE FROM staging_order WHERE card_id = ?').run(id);
         db.prepare('UPDATE cards SET archived = 1, selected = 0, cell = NULL, position = NULL WHERE id = ?').run(id);
         if (card.cell !== null) place(card.cell, cellIds(card.cell, id));
       } else {

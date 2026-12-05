@@ -245,6 +245,31 @@ test('stages new cards and enforces seven cards per cell on a full 5-by-6 grid',
   assert.deepEqual(latest.filter(card => card.cell === null).map(card => card.id), [stagedId, created.id]);
 });
 
+test('persists staging order across reloads, moves, and archival', async t => {
+  const { request, restart } = await fixture(t);
+  const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
+  const create = async () => (await post('cards/quick-add', {}, 201)).id;
+  const [first, second, third] = [await create(), await create(), await create()];
+  const stagedIds = async () => (await request('state')).cards.filter(card => !card.archived && card.cell === null).map(card => card.id);
+  const move = (id, cell, beforeId) => post('cards/' + id + '/move', { cell, beforeId });
+  assert.deepEqual(await move(third, null, first), {
+    ok: true, from: null, cells: [{ cell: null, ids: [third, first, second] }],
+  });
+  assert.deepEqual(await move(first, null, first), {
+    ok: true, from: null, cells: [{ cell: null, ids: [third, first, second] }],
+  });
+  await restart();
+  const fourth = await create();
+  assert.deepEqual(await stagedIds(), [third, first, second, fourth]);
+  await move(first, 0);
+  assert.deepEqual(await stagedIds(), [third, second, fourth]);
+  await move(first, null, fourth);
+  assert.deepEqual(await stagedIds(), [third, second, first, fourth]);
+  await post('cards/' + third + '/archive', { archived: true });
+  await post('cards/' + third + '/archive', { archived: false });
+  assert.deepEqual(await stagedIds(), [second, first, fourth, third]);
+});
+
 test('migrates existing board positions, selections, relationships and images without losing overflowing cards', async t => {
   const { request, raw, restart } = await fixture(t, database => {
     const db = new DatabaseSync(database);

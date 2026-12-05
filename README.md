@@ -13,6 +13,8 @@ Open [the board](http://127.0.0.1:3210/) or [the graph](http://127.0.0.1:3210/gr
 
 **+ New card** adds a blank Plan card to **Staging**. Imported and restored cards also appear there. Drag a card into one of the 30 cells in the 5-column by 6-row grid, or drop it over another card to change their order. Each cell has room for seven cards. Use the pencil to open the editor and change the title, text, or relations. Click **more...** at the end of a shortened preview to expand it. Click the expanded text to collapse it. Each card lists its relations below its text. To add one, drag a card into **Related cards** or find it by title, set its direction and label, then save. PNG files can be attached after a card has been created. **Actions → Archive** lists archived cards and lets you restore them.
 
+To reorder cards in Staging, drop on the left or right half of another staged card. You can also drag a card from the grid back into Staging while it is visible.
+
 Click a relation to jump to the related card and briefly highlight it. Relations to archived cards open the archive at that entry.
 
 Double-click a card's title or background to open a read-only view with the full description and larger thumbnails. Click a thumbnail to open the image viewer. Use the Left and Right keys or the on-screen arrows to browse the card's images.

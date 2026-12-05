@@ -160,6 +160,8 @@ main { padding: .75rem 1rem 1rem; }
 .drop-target { outline: 2px solid var(--blue); outline-offset: -2px; }
 .card.drop-before { box-shadow: inset 0 3px var(--blue); }
 .card.drop-after { box-shadow: inset 0 -3px var(--blue); }
+#staging .card.drop-before { box-shadow: inset 3px 0 var(--blue); }
+#staging .card.drop-after { box-shadow: inset -3px 0 var(--blue); }
 .card-type { font-size: .73rem; color: var(--muted); }
 .card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: .25rem; }
 .card-heading { flex: 1; min-width: 0; }
