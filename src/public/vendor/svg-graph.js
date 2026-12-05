@@ -132,6 +132,8 @@ function spline(source, target, sourceOffset, targetOffset, rail) {
 }
 
 export function mountViewport(svg, layer, width, height) {
+  const listeners = new AbortController();
+  const { signal } = listeners;
   const bounds = svg.getBoundingClientRect();
   const fit = Math.min(1, bounds.width / width, bounds.height / height);
   const minScale = Math.min(0.025, fit / 2) || 0.025;
@@ -150,19 +152,19 @@ export function mountViewport(svg, layer, width, height) {
     svg.setPointerCapture(event.pointerId);
     svg.classList.add('grabbing');
     event.preventDefault();
-  });
+  }, { signal });
   svg.addEventListener('pointermove', event => {
     if (grab?.pointer !== event.pointerId) return;
     x = event.clientX - grab.x;
     y = event.clientY - grab.y;
     update();
-  });
+  }, { signal });
   function stop(event) {
     if (grab?.pointer !== event.pointerId) return;
     grab = null;
     svg.classList.remove('grabbing');
   }
-  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) svg.addEventListener(event, stop);
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) svg.addEventListener(event, stop, { signal });
 
   svg.addEventListener('wheel', event => {
     event.preventDefault();
@@ -179,6 +181,12 @@ export function mountViewport(svg, layer, width, height) {
       grab.y = event.clientY - y;
     }
     update();
-  }, { passive: false });
+  }, { passive: false, signal });
   update();
+
+  return () => {
+    listeners.abort();
+    if (grab && svg.hasPointerCapture(grab.pointer)) svg.releasePointerCapture(grab.pointer);
+    svg.classList.remove('grabbing');
+  };
 }

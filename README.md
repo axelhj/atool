@@ -11,11 +11,13 @@ Open [the board](http://127.0.0.1:3210/) or [the graph](http://127.0.0.1:3210/gr
 
 ## Board
 
-**+ New card** adds a blank Plan card to **Staging**. Imported and restored cards also appear there. Drag a card into one of the 30 cells in the 5-column by 6-row grid, or drop it over another card to change their order. Each cell has room for seven cards. Click a card to open its editor, or use its pencil button to rename it inline. Click **more** at the end of a shortened card preview to expand it. Click the expanded text to collapse it. Drag a card into **Related cards** or find it by title, set its direction and label, then save. PNG files can be attached after a card has been created. **Actions → Archive** lists archived cards and lets you restore them.
+**+ New card** adds a blank Plan card to **Staging**. Imported and restored cards also appear there. Drag a card into one of the 30 cells in the 5-column by 6-row grid, or drop it over another card to change their order. Each cell has room for seven cards. Use the pencil to open the editor and change the title, text, or relations. Click **more...** at the end of a shortened preview to expand it. Click the expanded text to collapse it. Each card lists its relations below its text. To add one, drag a card into **Related cards** or find it by title, set its direction and label, then save. PNG files can be attached after a card has been created. **Actions → Archive** lists archived cards and lets you restore them.
+
+Click a relation to jump to the related card and briefly highlight it. Relations to archived cards open the archive at that entry.
 
 Drop structured Markdown files on the board or use **Actions → Import Markdown**. Import files that refer to each other together. After a drop, the dismissible **Import results** drawer lists accepted and rejected files. Download `RECEIPT.md` from the drawer or from **Actions**.
 
-Select cards and use **Actions → Export selected** to write them into a new folder under `exports/`. Its `INDEX.md` lists the Markdown files and their PNG attachments. Exported Markdown preserves names of related cards outside the selection. Import those related cards in the same batch or use a database that already contains them.
+Use the checkbox in the lower-right corner to select a card. **Actions → Export selected** writes selected cards into a new folder under `exports/`. Its `INDEX.md` lists the Markdown files and their PNG attachments. Exported Markdown preserves names of related cards outside the selection. Import those related cards in the same batch or use a database that already contains them.
 
 **Actions** also shows database totals by card type and by relationship label. The totals include staged and archived cards and their relationships.
 
@@ -32,6 +34,6 @@ The heading starts with `Plan`, `Plan step`, `Policy`, `Issue`, or `Article`. Ea
 
 ## Graph and storage
 
-Arrows point from superior cards to subordinate cards. Drag with the primary mouse button to pan and use the scroll wheel to zoom around the pointer.
+Arrows point from superior cards to subordinate cards. Use **Only checked** to show the cards you checked on the board. With that filter on, **Extend graphs** includes all active cards connected to a checked card through any number of relationships in either direction. Drag with the primary mouse button to pan and use the scroll wheel to zoom around the pointer. Select **Back to board** to return.
 
 The application stores state in `data/atool.sqlite`. It serves assets locally and uses a bundled SVG graph module.
