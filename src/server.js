@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './markdown.js';
 import { openStore } from './storage.js';
+import { copyLinkedPng } from './project-images.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const jsonType = 'application/json; charset=utf-8';
@@ -16,8 +17,10 @@ const assets = new Map([
   ['/styles.css', ['public/styles.css', 'text/css; charset=utf-8']],
   ['/board.js', ['src/public/board.js', javascriptType]],
   ['/graph.js', ['src/public/graph.js', javascriptType]],
+  ['/relationship-visibility.js', ['src/public/relationship-visibility.js', javascriptType]],
   ['/search.js', ['src/public/search.js', javascriptType]],
   ['/markdown.js', ['src/markdown.js', javascriptType]],
+  ['/png-links.js', ['src/png-links.js', javascriptType]],
   ['/vendor/svg-graph.js', ['src/public/vendor/svg-graph.js', javascriptType]],
 ]);
 
@@ -47,6 +50,7 @@ async function readJson(request) {
 export function createApp({
   database = join(root, 'data', 'atool.sqlite'),
   exportRoot = join(root, 'exports'),
+  imageDirectory = join(root, 'images'),
   examples = false,
 } = {}) {
   if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
@@ -111,7 +115,12 @@ export function createApp({
         return json({ id: store.createBlankCard() }, 201);
       }
       if (method === 'POST' && path === '/api/import') {
-        return json(store.importCards((await readJson(request)).files));
+        return json(store.importCards((await readJson(request)).files, imageDirectory));
+      }
+      if (method === 'POST' && path === '/api/import-image') {
+        const { data } = await readJson(request);
+        const { hash } = copyLinkedPng(imageDirectory, data);
+        return json({ hash }, 201);
       }
       if (method === 'POST' && path === '/api/export') {
         await readJson(request);
@@ -135,7 +144,7 @@ export function createApp({
         if (action && action !== 'title' && !image && method === 'POST') {
           const data = await readJson(request);
           if (action === 'images') return json({ id: store.addImage(id, data) }, 201);
-          if (action === 'move') store.moveCard(id, data.cell, data.beforeId);
+          if (action === 'move') return json({ ok: true, ...store.moveCard(id, data.cell, data.beforeId) });
           if (action === 'selection') store.selectCard(id, data.selected);
           if (action === 'archive') {
             if (typeof data.archived !== 'boolean') throw new InputError('Archive state must be true or false.');

@@ -2,8 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CARD_TYPES, parseMarkdown, relationEdge, writeMarkdown } from '../markdown.js';
 import { validatePng } from '../png.js';
+import { linkedPngPaths, relativeImportPath } from '../png-links.js';
 import { searchCards } from '../public/search.js';
 import { layoutGraph } from '../public/vendor/svg-graph.js';
+
+test('finds local inline and reference PNG links and resolves paths within an import', () => {
+  const body = [
+    '[local](../assets/image.png "Title")', '![Other][picture]',
+    '[picture]: <assets/spaced name.PNG>', '[Encoded](assets/another%20name.PNG)',
+    '[remote](https://example.test/remote.png)', '[absolute](/abs.png)', '`[code](inline.png)`',
+    '```md', '[code](fenced.png)', '```',
+  ].join('\n');
+  assert.deepEqual(linkedPngPaths(body), ['../assets/image.png', 'assets/another name.PNG', 'assets/spaced name.PNG']);
+  assert.equal(relativeImportPath('docs/cards/note.md', '../assets/image.png'), 'docs/assets/image.png');
+  assert.equal(relativeImportPath('note.md', '../assets/image.png'), null);
+});
 
 test('strict Markdown round-trips all five card types, relationships, and Unicode text', () => {
   for (const type of CARD_TYPES) {

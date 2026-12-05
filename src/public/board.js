@@ -1,5 +1,6 @@
 import { CARD_TYPES, COLUMNS, ROWS, CELL_LIMIT } from './markdown.js';
 import { searchCards } from './search.js';
+import { linkedPngPaths, relativeImportPath } from './png-links.js';
 
 const byId = id => document.getElementById(id);
 const board = byId('board');
@@ -14,6 +15,12 @@ const status = byId('status');
 const editor = byId('editor');
 const editorStatus = byId('editor-status');
 const archive = byId('archive');
+const cardViewer = byId('card-viewer');
+const imageViewer = byId('image-viewer');
+const viewerImage = byId('viewer-image');
+const imageCaption = byId('image-caption');
+const previousImage = byId('previous-image');
+const nextImage = byId('next-image');
 const archiveStatus = byId('archive-status');
 const cardForm = byId('card-form');
 const cardType = byId('card-type');
@@ -25,12 +32,18 @@ const relationLabel = byId('relation-label');
 const cardDragType = 'application/x-atool-card';
 let state = { cards: [], relations: [], images: [], receipt: null };
 let cardsById = new Map();
+let renderedCards = new Map();
 let editingId = null;
 let draftRelations = [];
 let pickedRelation = null;
 let draggedCard = null;
+let dropTarget = null;
+let insertionCard = null;
+let insertionSide;
 let highlightedCard;
 let highlightTimer;
+let gallery = [];
+let galleryIndex = 0;
 const expandedCards = new Set();
 const fitPreviews = new WeakMap();
 const previewObserver = new ResizeObserver(entries => {
@@ -81,14 +94,29 @@ function run(task, target = status) {
 async function refresh() {
   state = await api('state');
   cardsById = new Map(state.cards.map(card => [card.id, card]));
-  renderBoard();
-  renderReceipt();
-  renderStats();
-  if (editor.open) renderImages();
-  if (archive.open) renderArchive();
+  keepBoardScroll(() => {
+    renderBoard();
+    renderReceipt();
+    renderStats();
+    if (editor.open) renderImages();
+    if (archive.open) renderArchive();
+  });
 }
 
-function createCard(card, relations) {
+function keepBoardScroll(update) {
+  const { scrollX, scrollY } = window;
+  const { scrollLeft, scrollTop } = boardLayout;
+  const result = update();
+  if (boardLayout.scrollLeft !== scrollLeft || boardLayout.scrollTop !== scrollTop) {
+    boardLayout.scrollTo({ left: scrollLeft, top: scrollTop, behavior: 'instant' });
+  }
+  if (window.scrollX !== scrollX || window.scrollY !== scrollY) {
+    window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' });
+  }
+  return result;
+}
+
+function createCard(card, relations, images) {
   const node = element('article', undefined, 'card');
   node.id = 'card-' + card.id;
   node.tabIndex = -1;
@@ -102,7 +130,11 @@ function createCard(card, relations) {
   });
   node.addEventListener('dragend', () => {
     draggedCard = null;
-    document.querySelectorAll('.drop-target').forEach(target => target.classList.remove('drop-target'));
+    setDropTarget(null);
+  });
+  node.addEventListener('dblclick', event => {
+    if (event.target.closest('.card-preview, .card-expanded-text, a, button, input')) return;
+    openCardViewer(card, relations, images);
   });
 
   const heading = element('div', undefined, 'card-heading');
@@ -129,6 +161,11 @@ function createCard(card, relations) {
   header.append(heading, edit);
   node.append(header);
   if (card.text.trim()) appendCardText(node, card);
+  if (images.length) {
+    const thumbnails = element('div', undefined, 'card-thumbnails');
+    thumbnails.append(...imageThumbnails(images));
+    node.append(thumbnails);
+  }
   if (relations.length) {
     const list = element('ul', undefined, 'card-relations');
     list.setAttribute('aria-label', 'Related cards');
@@ -141,18 +178,18 @@ function createCard(card, relations) {
 
 function createRelationItem(relation) {
   const card = cardsById.get(relation.targetId);
-  const description = describeRelation(relation);
   const item = element('li');
   if (!card) {
-    item.textContent = description;
+    item.append(relationDetails(relation));
     return item;
   }
 
-  const link = element('a', description);
+  const link = element('a', card.title);
   link.href = '#card-' + card.id;
   link.draggable = false;
   link.addEventListener('click', event => {
     event.preventDefault();
+    if (cardViewer.open) cardViewer.close();
     if (card.archived) openArchive();
     const target = byId('card-' + card.id);
     if (!target) return;
@@ -171,7 +208,7 @@ function createRelationItem(relation) {
       highlightedCard = undefined;
     }, 2000);
   });
-  item.append(link);
+  item.append(relationDetails(relation, card, link));
   return item;
 }
 
@@ -251,8 +288,12 @@ function appendCardText(node, card) {
 }
 
 function renderBoard() {
-  previewObserver.disconnect();
   const relationsByCard = new Map(state.cards.map(card => [card.id, []]));
+  const imagesByCard = new Map();
+  for (const image of state.images) {
+    if (!imagesByCard.has(image.card_id)) imagesByCard.set(image.card_id, []);
+    imagesByCard.get(image.card_id).push(image);
+  }
   for (const { superior, subordinate, label } of state.relations) {
     relationsByCard.get(superior)?.push({ targetId: subordinate, direction: 'subordinate', label });
     relationsByCard.get(subordinate)?.push({ targetId: superior, direction: 'superior', label });
@@ -260,23 +301,61 @@ function renderBoard() {
   const cells = Array.from({ length: COLUMNS * ROWS }, () => []);
   const active = state.cards.filter(card => !card.archived);
   const staged = [];
+  const nextRendered = new Map();
+  const replaced = new Map(renderedCards);
   for (const card of active) {
+    const relations = relationsByCard.get(card.id);
+    const images = imagesByCard.get(card.id) ?? [];
+    const imageKey = JSON.stringify(images);
+    const relationKey = JSON.stringify(relations.map(relation => {
+      const target = cardsById.get(relation.targetId);
+      return [relation, target?.title, target?.archived];
+    }));
+    const previous = renderedCards.get(card.id);
+    let node;
+    if (previous && previous.card.title === card.title && previous.card.type === card.type &&
+        previous.card.text === card.text && previous.relationKey === relationKey && previous.imageKey === imageKey) {
+      node = previous.node;
+      node.classList.toggle('selected', Boolean(card.selected));
+      node.querySelector('.card-selection').checked = Boolean(card.selected);
+      replaced.delete(card.id);
+    } else {
+      node = createCard(card, relations, images);
+      const preview = node.querySelector('.card-preview');
+      if (preview) previewObserver.observe(preview);
+    }
+    nextRendered.set(card.id, { card, node, relationKey, imageKey });
     const destination = card.cell === null ? staged : cells[card.cell];
-    destination.push(createCard(card, relationsByCard.get(card.id)));
+    destination.push(node);
   }
-  stagingCards.replaceChildren(...staged);
+  for (const { node } of replaced.values()) {
+    const preview = node.querySelector('.card-preview');
+    if (preview) previewObserver.unobserve(preview);
+    node.remove();
+  }
+  renderedCards = nextRendered;
+  placeCardNodes(stagingCards, staged);
   staging.hidden = staged.length === 0;
-  board.replaceChildren(...cells.map((cards, index) => {
-    const cell = element('div', undefined, 'cell');
-    cell.dataset.cell = index;
-    cell.setAttribute('aria-label', 'Row ' + (Math.floor(index / COLUMNS) + 1) + ', column ' + (index % COLUMNS + 1));
-    cell.append(...cards);
-    return cell;
-  }));
-  for (const preview of boardLayout.querySelectorAll('.card-preview')) previewObserver.observe(preview);
+  cells.forEach((cards, index) => {
+    let cell = board.children[index];
+    if (!cell) {
+      cell = element('div', undefined, 'cell');
+      cell.dataset.cell = index;
+      cell.setAttribute('aria-label', 'Row ' + (Math.floor(index / COLUMNS) + 1) + ', column ' + (index % COLUMNS + 1));
+      board.append(cell);
+    }
+    placeCardNodes(cell, cards);
+  });
   const count = active.filter(card => card.selected).length;
   byId('export').disabled = count === 0;
   byId('export').textContent = count ? 'Export selected (' + count + ')' : 'Export selected';
+}
+
+function placeCardNodes(container, nodes) {
+  nodes.forEach((node, position) => {
+    const current = container.children[position];
+    if (current !== node) container.insertBefore(node, current ?? null);
+  });
 }
 
 function renderReceipt() {
@@ -311,45 +390,132 @@ function countRows(counts) {
   });
 }
 
+function setDropTarget(target, card = null, side) {
+  if (dropTarget !== target) {
+    dropTarget?.classList.remove('drop-target');
+    target?.classList.add('drop-target');
+    dropTarget = target;
+  }
+  if (insertionCard !== card || insertionSide !== side) {
+    if (insertionCard) insertionCard.classList.remove('drop-' + insertionSide);
+    if (card) card.classList.add('drop-' + side);
+    insertionCard = card;
+    insertionSide = side;
+  }
+}
+
+function applyCardMove(id, { from, cells }) {
+  if (!cells || cardsById.get(id)?.cell !== from) return false;
+  const changes = cells.map(({ cell, ids }) => ({ cell, ids, container: board.children[cell] }));
+  const expected = new Set([id]);
+  for (const { container } of changes) {
+    for (const node of container.children) expected.add(Number(node.dataset.cardId));
+  }
+  for (const { ids } of changes) {
+    for (const cardId of ids) {
+      if (!expected.delete(cardId)) return false;
+    }
+  }
+  if (expected.size) return false;
+
+  // Keep the existing card nodes and their fitted previews after a move.
+  for (const { cell, ids, container } of changes) {
+    placeCardNodes(container, ids.map(cardId => byId('card-' + cardId)));
+    ids.forEach((cardId, position) => {
+      Object.assign(cardsById.get(cardId), { cell, position });
+    });
+  }
+  staging.hidden = !stagingCards.childElementCount;
+  return true;
+}
+
+function insertionSideFor(event, card) {
+  const bounds = card.getBoundingClientRect();
+  return event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after';
+}
+
 function highlightCell(event) {
   const cell = event.target.closest('.cell');
   if (!cell || !draggedCard) return;
   event.preventDefault();
   event.dataTransfer.dropEffect = 'move';
-  cell.classList.add('drop-target');
+  const card = event.target.closest('.card');
+  setDropTarget(cell, card, card ? insertionSideFor(event, card) : undefined);
 }
 board.addEventListener('dragenter', highlightCell);
 board.addEventListener('dragover', highlightCell);
 board.addEventListener('dragleave', event => {
   const cell = event.target.closest('.cell');
-  if (cell && !cell.contains(event.relatedTarget)) cell.classList.remove('drop-target');
+  if (cell && cell === dropTarget && !cell.contains(event.relatedTarget)) setDropTarget(null);
 });
 board.addEventListener('drop', event => {
   const cell = event.target.closest('.cell');
   if (!cell || !draggedCard) return;
   event.preventDefault();
-  cell.classList.remove('drop-target');
+  setDropTarget(null);
   const id = Number(event.dataTransfer.getData(cardDragType));
   const destination = Number(cell.dataset.cell);
-  const before = event.target.closest('.card');
+  const target = event.target.closest('.card');
+  const before = target && insertionSideFor(event, target) === 'after' ? target.nextElementSibling : target;
   run(async () => {
-    await api('cards/' + id + '/move', 'POST', { cell: destination, beforeId: before ? Number(before.dataset.cardId) : null });
-    await refresh();
-    report(status, 'Card moved.');
+    const beforeId = before ? Number(before.dataset.cardId) : null;
+    let move;
+    try {
+      move = await api('cards/' + id + '/move', 'POST', { cell: destination, beforeId });
+    } catch (error) {
+      await refresh();
+      keepBoardScroll(() => report(status, error.message, true));
+      return;
+    }
+    const applied = keepBoardScroll(() => {
+      report(status, 'Card moved.');
+      return applyCardMove(id, move);
+    });
+    if (!applied) await refresh();
   });
 });
 
-async function importFiles(files, fromDrop = false) {
+function importFiles(files, fromDrop = false) {
   if (!files.length) return;
-  await run(async () => {
+  run(async () => {
     const decoder = new TextDecoder('utf-8', { fatal: true });
-    const batch = await Promise.all(files.map(async file => {
+    const uploads = new Map();
+    const assets = new Map();
+    for (const { file, path } of files) {
+      if (/\.png$/i.test(path)) assets.set(path, assets.has(path) ? null : file);
+    }
+    const batch = [];
+    for (const { file, path } of files) {
+      if (/\.png$/i.test(path)) continue;
+      const entry = { name: file.name };
+      batch.push(entry);
       try {
-        return { name: file.name, text: decoder.decode(await file.arrayBuffer()) };
+        entry.text = decoder.decode(await file.arrayBuffer());
       } catch {
-        return { name: file.name, error: 'decode' };
+        entry.error = 'decode';
+        continue;
       }
-    }));
+      const images = Object.create(null);
+      for (const link of linkedPngPaths(entry.text)) {
+        const asset = assets.get(relativeImportPath(path, link));
+        if (!asset) continue;
+        try {
+          if (!uploads.has(asset)) {
+            report(status, 'Copying linked PNGs…');
+            uploads.set(asset, fileData(asset).then(data => api('import-image', 'POST', { data })));
+          }
+          images[link] = (await uploads.get(asset)).hash;
+        } catch (error) {
+          entry.imageError = link + ': ' + error.message;
+          break;
+        }
+      }
+      entry.images = images;
+    }
+    if (!batch.length) {
+      report(status, 'Choose at least one Markdown file to import.', true);
+      return;
+    }
     const { entries } = await api('import', 'POST', { files: batch });
     await refresh();
     const rejected = entries.filter(entry => entry.error);
@@ -361,21 +527,56 @@ async function importFiles(files, fromDrop = false) {
   });
 }
 
+function importFile(file) {
+  return { file, path: file.webkitRelativePath || file.name };
+}
+
+async function readDroppedEntry(entry, parent = '') {
+  const path = parent + entry.name;
+  if (entry.isFile) {
+    if (!/\.(?:md|markdown|png)$/i.test(path)) return [];
+    const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    return [{ file, path }];
+  }
+  const reader = entry.createReader();
+  const files = [];
+  let children;
+  do {
+    children = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    for (const child of children) files.push(...await readDroppedEntry(child, path + '/'));
+  } while (children.length);
+  return files;
+}
+
 document.addEventListener('dragover', event => {
   if (event.dataTransfer.types.includes('Files')) event.preventDefault();
 });
 document.addEventListener('drop', event => {
   const files = [...event.dataTransfer.files];
-  if (!files.length) return;
+  const entries = event.target.closest('#board-layout')
+    ? [...event.dataTransfer.items].map(item => item.webkitGetAsEntry?.()).filter(Boolean)
+    : [];
+  if (!files.length && !entries.length) return;
   event.preventDefault();
   if (event.target.closest('#image-zone')) attachFiles(files);
-  else if (event.target.closest('#board-layout')) importFiles(files, true);
+  else if (event.target.closest('#board-layout')) {
+    if (entries.some(entry => entry.isDirectory)) {
+      Promise.all(entries.map(entry => readDroppedEntry(entry)))
+        .then(groups => importFiles(groups.flat(), true))
+        .catch(error => report(status, error.message, true));
+    } else {
+      importFiles(files.map(importFile), true);
+    }
+  }
 });
-byId('import-files').addEventListener('change', event => {
-  setActions(false);
-  importFiles([...event.target.files]);
-  event.target.value = '';
-});
+for (const id of ['import-files', 'import-folder']) {
+  byId(id).addEventListener('change', event => {
+    setActions(false);
+    importFiles([...event.target.files].map(importFile)
+      .filter(({ path }) => id === 'import-files' || /\.(?:md|markdown|png)$/i.test(path)));
+    event.target.value = '';
+  });
+}
 
 function setActions(open, returnFocus = false) {
   actions.hidden = !open;
@@ -388,9 +589,13 @@ openActions.addEventListener('click', () => setActions(actions.hidden, true));
 byId('close-actions').addEventListener('click', () => setActions(false, true));
 byId('close-receipt').addEventListener('click', () => { receiptPanel.hidden = true; });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.defaultPrevented || archive.open || editor.contains(event.target)) return;
-  if (!actions.hidden) setActions(false, true);
-  else if (!receiptPanel.hidden) receiptPanel.hidden = true;
+  if (event.key !== 'Escape' || event.defaultPrevented || archive.open || cardViewer.open || imageViewer.open) return;
+  const inEditor = editor.contains(event.target);
+  if (!inEditor && !actions.hidden) setActions(false, true);
+  else if (!inEditor && !receiptPanel.hidden) receiptPanel.hidden = true;
+  else if (editor.open) editor.close();
+  else return;
+  event.preventDefault();
 });
 
 byId('export').addEventListener('click', () => {
@@ -432,21 +637,27 @@ byId('new-card').addEventListener('click', () => {
 });
 byId('close-editor').addEventListener('click', () => editor.close());
 editor.addEventListener('close', () => document.body.classList.remove('editor-open'));
-editor.addEventListener('keydown', event => {
-  if (event.key === 'Escape') editor.close();
-});
 
-function describeRelation(relation) {
-  const target = cardsById.get(relation.targetId);
-  const title = (target?.title ?? 'Missing card') + (target?.archived ? ' (archived)' : '');
-  return title + ' · ' + relation.direction + ' · ' + relation.label;
+function relationArrow(direction) {
+  const superior = direction === 'superior';
+  const arrow = element('span', superior ? '↑' : '↓', superior ? 'relation-up' : 'relation-down');
+  arrow.setAttribute('role', 'img');
+  arrow.setAttribute('aria-label', superior ? 'Superior' : 'Subordinate');
+  return arrow;
+}
+
+function relationDetails(relation, card, title = card?.title ?? 'Missing card') {
+  const details = element('span');
+  const archived = card?.archived ? ' (archived)' : '';
+  details.append(relationArrow(relation.direction), ' ', title, archived + ' · ' + relation.label);
+  return details;
 }
 
 function renderRelations() {
   byId('relations').replaceChildren(...draftRelations.map((relation, index) => {
     const item = element('li');
     item.append(
-      element('span', describeRelation(relation)),
+      relationDetails(relation, cardsById.get(relation.targetId)),
       button('Remove', () => removeRelation(index)),
     );
     return item;
@@ -477,7 +688,9 @@ function renderSearch() {
     option.append(button(card.title, () => chooseRelation(card)));
     draftRelations.forEach((relation, index) => {
       if (relation.targetId === card.id) {
-        option.append(button('Remove ' + relation.direction + ' · ' + relation.label, () => removeRelation(index)));
+        const remove = button('Remove ', () => removeRelation(index));
+        remove.append(relationArrow(relation.direction), ' ' + relation.label);
+        option.append(remove);
       }
     });
     return option;
@@ -502,7 +715,7 @@ byId('add-relation').addEventListener('click', () => {
     relationLabel.focus();
     return;
   }
-  const direction = byId('relation-direction').value;
+  const direction = cardForm.elements.namedItem('relation-direction').value;
   if (draftRelations.some(relation => relation.targetId === pickedRelation &&
       relation.direction === direction && relation.label === label)) {
     report(editorStatus, 'This relation already exists.', true);
@@ -523,34 +736,104 @@ function highlightRelationZone(event) {
   if (draggedCard && draggedCard !== editingId) {
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
-    relationZone.classList.add('drop-target');
+    setDropTarget(relationZone);
   }
 }
 relationZone.addEventListener('dragenter', highlightRelationZone);
 relationZone.addEventListener('dragover', highlightRelationZone);
 relationZone.addEventListener('dragleave', event => {
-  if (!relationZone.contains(event.relatedTarget)) relationZone.classList.remove('drop-target');
+  if (dropTarget === relationZone && !relationZone.contains(event.relatedTarget)) setDropTarget(null);
 });
 relationZone.addEventListener('drop', event => {
   if (!draggedCard || draggedCard === editingId) return;
   event.preventDefault();
-  relationZone.classList.remove('drop-target');
+  setDropTarget(null);
   const id = Number(event.dataTransfer.getData(cardDragType));
   const card = state.cards.find(item => item.id === id && !item.archived);
   if (card) chooseRelation(card);
 });
 
+function openCardViewer(card, relations, images) {
+  byId('card-viewer-type').textContent = card.type;
+  byId('card-viewer-title').textContent = card.title;
+  const text = byId('card-viewer-text');
+  text.textContent = card.text;
+  text.hidden = !card.text.trim();
+
+  const thumbnails = byId('card-viewer-images');
+  thumbnails.replaceChildren(...imageThumbnails(images));
+  thumbnails.hidden = !images.length;
+
+  const related = byId('card-viewer-relations');
+  related.replaceChildren(...relations.map(createRelationItem));
+  related.hidden = !relations.length;
+  cardViewer.showModal();
+}
+
+function imageThumbnails(images) {
+  return images.map((image, index) => imageThumbnail(image, () => openImageViewer(images, index)));
+}
+
+function imageThumbnail(image, onClick) {
+  const thumbnail = button('', onClick);
+  thumbnail.className = 'image-thumbnail';
+  thumbnail.setAttribute('aria-label', 'View ' + image.name);
+  thumbnail.title = image.name;
+  const preview = element('img');
+  preview.alt = '';
+  preview.loading = 'lazy';
+  preview.decoding = 'async';
+  preview.draggable = false;
+  preview.src = '/api/images/' + image.id;
+  thumbnail.append(preview);
+  return thumbnail;
+}
+
+function openImageViewer(images, index) {
+  gallery = images;
+  galleryIndex = index;
+  previousImage.hidden = nextImage.hidden = images.length < 2;
+  showGalleryImage();
+  imageViewer.showModal();
+}
+
+function showGalleryImage() {
+  const image = gallery[galleryIndex];
+  viewerImage.alt = image.name;
+  viewerImage.src = '/api/images/' + image.id;
+  imageCaption.textContent = gallery.length === 1
+    ? image.name
+    : image.name + ' (' + (galleryIndex + 1) + ' / ' + gallery.length + ')';
+}
+
+function stepGallery(offset) {
+  if (gallery.length < 2) return;
+  galleryIndex = (galleryIndex + offset + gallery.length) % gallery.length;
+  showGalleryImage();
+}
+
+previousImage.addEventListener('click', () => stepGallery(-1));
+nextImage.addEventListener('click', () => stepGallery(1));
+imageViewer.addEventListener('keydown', event => {
+  if (gallery.length < 2 || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+  event.preventDefault();
+  stepGallery(event.key === 'ArrowLeft' ? -1 : 1);
+});
+imageViewer.addEventListener('close', () => {
+  if (imageViewer.open) return;
+  gallery = [];
+  viewerImage.removeAttribute('src');
+});
+
 function renderImages() {
-  byId('images').replaceChildren(...state.images.filter(image => image.card_id === editingId).map(image => {
+  const images = state.images.filter(image => image.card_id === editingId);
+  byId('images').replaceChildren(...images.map((image, index) => {
     const item = element('li');
     const link = element('a', image.name);
     link.href = '/api/images/' + image.id;
     link.target = '_blank';
     link.rel = 'noopener';
-    const preview = element('img');
-    preview.src = link.href;
-    preview.alt = '';
-    preview.loading = 'lazy';
+    const preview = imageThumbnail(image, () => openImageViewer(images, index));
     item.append(preview, link, button('Remove', () => run(async () => {
       await api('cards/' + image.card_id + '/images/' + image.id, 'DELETE');
       await refresh();

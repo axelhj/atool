@@ -29,3 +29,5 @@ Any data is validated on write to the DB. THe structured markdown format (the te
 strict syntax defined in the code.
 The application is implemented as plain javascript with a separated stylesheet. The style is
 not embellished; plain black and white boxes with blue design elements to delineate hierarchy is used.
+
+Commit completed project changes after verifying them.

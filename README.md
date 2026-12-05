@@ -15,7 +15,9 @@ Open [the board](http://127.0.0.1:3210/) or [the graph](http://127.0.0.1:3210/gr
 
 Click a relation to jump to the related card and briefly highlight it. Relations to archived cards open the archive at that entry.
 
-Drop structured Markdown files on the board or use **Actions → Import Markdown**. Import files that refer to each other together. After a drop, the dismissible **Import results** drawer lists accepted and rejected files. Download `RECEIPT.md` from the drawer or from **Actions**.
+Double-click a card's title or background to open a read-only view with the full description and larger thumbnails. Click a thumbnail to open the image viewer. Use the Left and Right keys or the on-screen arrows to browse the card's images.
+
+Drop structured Markdown files on the board or use **Actions → Import Markdown**. Import files that refer to each other together. For relative PNG links, select the Markdown and PNG files together if they share a folder, or use **Import folder** or drop their common parent folder to preserve subfolders. The importer copies linked PNGs into `images/` and attaches them to their cards. A missing PNG rejects its Markdown file. After a drop, the dismissible **Import results** drawer lists accepted and rejected files. Download `RECEIPT.md` from the drawer or from **Actions**.
 
 Use the checkbox in the lower-right corner to select a card. **Actions → Export selected** writes selected cards into a new folder under `exports/`. Its `INDEX.md` lists the Markdown files and their PNG attachments. Exported Markdown preserves names of related cards outside the selection. Import those related cards in the same batch or use a database that already contains them.
 
@@ -37,3 +39,5 @@ The heading starts with `Plan`, `Plan step`, `Policy`, `Issue`, or `Article`. Ea
 Arrows point from superior cards to subordinate cards. Use **Only checked** to show the cards you checked on the board. With that filter on, **Extend graphs** includes all active cards connected to a checked card through any number of relationships in either direction. Drag with the primary mouse button to pan and use the scroll wheel to zoom around the pointer. Select **Back to board** to return.
 
 The application stores state in `data/atool.sqlite`. It serves assets locally and uses a bundled SVG graph module.
+
+Run `node src/backfill-images.js` to attach existing relative PNG links using `../claudium/docs`. The script can be rerun and accepts optional source folder, database, and image folder arguments in that order.

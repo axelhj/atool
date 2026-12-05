@@ -12,7 +12,11 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQCJj2HwA
 
 async function fixture(t, prepare) {
   const folder = await mkdtemp(join(tmpdir(), 'atool-test-'));
-  const config = { database: join(folder, 'cards.sqlite'), exportRoot: join(folder, 'exports') };
+  const config = {
+    database: join(folder, 'cards.sqlite'),
+    exportRoot: join(folder, 'exports'),
+    imageDirectory: join(folder, 'images'),
+  };
   let server;
   let base;
   async function stop() {
@@ -43,7 +47,7 @@ async function fixture(t, prepare) {
     assert.equal(response.status, expected, JSON.stringify(data));
     return data;
   }
-  return { request, raw, restart: async () => { await stop(); await start(); } };
+  return { request, raw, imageDirectory: config.imageDirectory, restart: async () => { await stop(); await start(); } };
 }
 
 const seedNames = ['Plan', 'Plan Step', 'Policy', 'Issue', 'Article'].map(type => 'Example ' + type + '.md');
@@ -82,6 +86,30 @@ test('serves app assets, imports examples and records a mixed batch receipt', as
   const download = await raw('/api/receipt');
   assert.equal(download.headers.get('content-disposition'), 'attachment; filename="RECEIPT.md"');
   assert.match(await download.text(), /## Accepted \(5\)[\s\S]+## Rejected \(5\)/);
+});
+
+test('copies and attaches relative PNG links during Markdown import', async t => {
+  const { request, raw, imageDirectory } = await fixture(t);
+  const upload = data => request('import-image', { method: 'POST', body: { data }, expected: 201 });
+  const { hash } = await upload(png);
+  assert.equal((await upload(png)).hash, hash);
+  assert.deepEqual(await readdir(imageDirectory), [hash + '.png']);
+  const link = '../pictures/sample image.PNG';
+  const text = '# Plan Image card\n---\n![Preview](<../pictures/sample image.PNG>)\n[Same](../pictures/sample%20image.PNG)';
+  const { entries } = await request('import', { method: 'POST', body: { files: [
+    { name: 'image.md', text, images: { [link]: hash } },
+    { name: 'missing.md', text: '# Plan Missing PNG\n---\n[Missing](missing.png)' },
+  ] } });
+  assert.ok(entries[0].cardId);
+  assert.match(entries[1].error, /Linked PNG.*missing/);
+  const { cards, images } = await request('state');
+  assert.equal(cards.length, 1);
+  assert.equal(images.length, 1);
+  assert.equal(images[0].card_id, entries[0].cardId);
+  assert.equal(images[0].name, 'sample image.PNG');
+  const bytes = Buffer.from(png, 'base64');
+  assert.deepEqual(await readFile(join(imageDirectory, hash + '.png')), bytes);
+  assert.deepEqual(Buffer.from(await (await raw('/api/images/' + images[0].id)).arrayBuffer()), bytes);
 });
 
 test('links the Help page and shows a valid annotated Markdown example in the results drawer', async t => {
@@ -135,9 +163,19 @@ test('persists editing, selection, movement, relationships and images and export
       relations: [{ targetId: b, direction: 'subordinate', label: 'invalid' }],
     },
   });
-  await post('cards/' + b + '/move', { cell: 14 });
+  assert.deepEqual(await post('cards/' + b + '/move', { cell: 13 }), {
+    ok: true, from: null, cells: [{ cell: 13, ids: [b] }],
+  });
+  assert.deepEqual(await post('cards/' + b + '/move', { cell: 14 }), {
+    ok: true, from: 13, cells: [{ cell: 14, ids: [b] }, { cell: 13, ids: [] }],
+  });
   await post('cards/' + a + '/move', { cell: 14, beforeId: b });
-  await post('cards/' + b + '/move', { cell: 14, beforeId: a });
+  assert.deepEqual(await post('cards/' + b + '/move', { cell: 14, beforeId: a }), {
+    ok: true, from: 14, cells: [{ cell: 14, ids: [b, a] }],
+  });
+  assert.deepEqual(await post('cards/' + a + '/move', { cell: 14, beforeId: a }), {
+    ok: true, from: 14, cells: [{ cell: 14, ids: [b, a] }],
+  });
   await post('cards/' + a + '/move', { cell: 50 }, 400);
   await post('cards/' + a + '/selection', { selected: 'yes' }, 400);
   await post('cards/' + a + '/selection', { selected: true });

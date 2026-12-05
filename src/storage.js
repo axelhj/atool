@@ -1,11 +1,13 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, mkdtempSync, writeFileSync, readdirSync, unlinkSync, rmdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, unlinkSync, rmdirSync } from 'node:fs';
+import { join, posix } from 'node:path';
 import {
   CARD_TYPES, COLUMNS, ROWS, CELL_LIMIT, InputError, inline, parseMarkdown,
   relationEdge, validateCard, validateRelation, writeMarkdown,
 } from './markdown.js';
 import { validatePng } from './png.js';
+import { linkedPngPaths } from './png-links.js';
+import { linkedPngFile } from './project-images.js';
 
 const CELL_COUNT = COLUMNS * ROWS;
 
@@ -183,7 +185,7 @@ export function openStore(filename) {
     });
   }
 
-  function importCards(files) {
+  function importCards(files, imageDirectory) {
     if (!Array.isArray(files) || !files.length || files.length > 500) {
       throw new InputError('Provide a batch of 1–500 Markdown files.');
     }
@@ -199,13 +201,21 @@ export function openStore(filename) {
         try {
           if (!/\.(?:md|markdown)$/i.test(name)) throw new InputError('Expected a Markdown file extension.');
           if (file.error) throw new InputError('The file could not be read as UTF-8 Markdown.');
+          if (typeof file.imageError === 'string') throw new InputError('Linked PNG: ' + file.imageError.slice(0, 300));
           const card = parseMarkdown(file.text);
           if (existing.has(card.title) || seen.has(card.title)) throw new InputError('Duplicate title “' + card.title + '”.');
           seen.add(card.title);
           if (card.relations.some(relation => relation.title === card.title)) {
             throw new InputError('A card cannot be related to itself.');
           }
-          candidates.set(card.title, { card, entry });
+          const images = linkedPngPaths(card.text).map(path => {
+            const hash = file.images && Object.hasOwn(file.images, path) ? file.images[path] : null;
+            if (!hash || !imageDirectory) {
+              throw new InputError('Linked PNG “' + path + '” is missing. Import the folder containing the Markdown and PNG files together.');
+            }
+            return { name: inline(posix.basename(path), 'PNG filename', 220), file: linkedPngFile(imageDirectory, hash) };
+          });
+          candidates.set(card.title, { card, entry, images });
         } catch (error) {
           if (!(error instanceof InputError)) throw error;
           entry.error = error.message;
@@ -230,8 +240,10 @@ export function openStore(filename) {
         entry.cardId = insertCard(card);
         existing.set(title, entry.cardId);
       }
-      for (const { card, entry } of candidates.values()) {
+      const insertImage = db.prepare('INSERT INTO images (card_id, name, bytes) VALUES (?, ?, ?)');
+      for (const { card, entry, images } of candidates.values()) {
         for (const relation of card.relations) insertEdge(relationEdge(entry.cardId, existing.get(relation.title), relation));
+        for (const image of images) insertImage.run(entry.cardId, image.name, readFileSync(image.file));
       }
       const receipt = { timestamp: new Date().toISOString(), entries };
       db.prepare(`INSERT INTO metadata VALUES ('receipt', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`)
@@ -252,16 +264,25 @@ export function openStore(filename) {
 
   function moveCard(id, cell, beforeId) {
     if (!Number.isInteger(cell) || cell < 0 || cell >= CELL_COUNT) throw new InputError('Invalid board cell.');
-    transaction(() => {
+    return transaction(() => {
       const card = getCard(id, true);
-      if (beforeId === id && cell === card.cell) return;
       const destination = cellIds(cell, id);
+      const cells = [{ cell, ids: destination }];
+      if (beforeId === id && cell === card.cell) {
+        destination.splice(card.position, 0, id);
+        return { from: card.cell, cells };
+      }
       if (destination.length >= CELL_LIMIT) throw new InputError('This cell already has seven cards.', 409);
       const index = beforeId == null ? destination.length : destination.indexOf(beforeId);
       if (index === -1) throw new InputError('The target card is no longer in that cell.', 409);
       destination.splice(index, 0, id);
-      if (card.cell !== null && card.cell !== cell) place(card.cell, cellIds(card.cell, id));
+      if (card.cell !== null && card.cell !== cell) {
+        const remaining = cellIds(card.cell, id);
+        place(card.cell, remaining);
+        cells.push({ cell: card.cell, ids: remaining });
+      }
       place(cell, destination);
+      return { from: card.cell, cells };
     });
   }
 
@@ -300,6 +321,13 @@ export function openStore(filename) {
     const image = db.prepare('SELECT * FROM images WHERE id = ?').get(id);
     if (!image) throw new InputError('Image not found.', 404);
     return image;
+  }
+
+  function backfillLinkedImage(cardId, name, bytes) {
+    return Boolean(db.prepare(`INSERT INTO images (card_id, name, bytes)
+      SELECT ?, ?, ? WHERE NOT EXISTS (
+        SELECT 1 FROM images WHERE card_id = ? AND name = ? AND bytes = ?
+      )`).run(cardId, name, bytes, cardId, name, bytes).changes);
   }
 
   function removeImage(cardId, imageId) {
@@ -363,6 +391,6 @@ export function openStore(filename) {
 
   return {
     snapshot, createBlankCard, renameCard, saveCard, importCards, moveCard, selectCard, setArchived,
-    addImage, getImage, removeImage, receiptMarkdown, exportSelected, close: () => db.close(),
+    addImage, getImage, backfillLinkedImage, removeImage, receiptMarkdown, exportSelected, close: () => db.close(),
   };
 }

@@ -2,6 +2,7 @@ import { crc32, inflateSync } from 'node:zlib';
 import { InputError } from './markdown.js';
 
 export const PNG_LIMIT = 8 * 1024 * 1024;
+export const LINKED_PNG_LIMIT = 10 * 1024 * 1024;
 const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const legalDepths = new Map([[0, [1, 2, 4, 8, 16]], [2, [8, 16]], [3, [1, 2, 4, 8]], [4, [8, 16]], [6, [8, 16]]]);
 const channels = new Map([[0, 1], [2, 3], [3, 1], [4, 2], [6, 4]]);
@@ -25,12 +26,12 @@ function validPixels(parts, width, height, bitsPerPixel, interlaced) {
   return true;
 }
 
-export function validatePng(encoded) {
-  const invalid = () => new InputError('Attachment must be a valid PNG of at most 8 MiB.');
-  if (typeof encoded !== 'string' || encoded.length > Math.ceil(PNG_LIMIT / 3) * 4 ||
-      !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw invalid();
+export function validatePng(encoded, limit = PNG_LIMIT) {
+  const invalid = () => new InputError('Attachment must be a valid PNG of at most ' + (limit / 1024 ** 2) + ' MiB.');
+  if (typeof encoded !== 'string' || encoded.length > Math.ceil(limit / 3) * 4 ||
+      /[^A-Za-z0-9+/=]/.test(encoded)) throw invalid();
   const bytes = Buffer.from(encoded, 'base64');
-  if (bytes.length > PNG_LIMIT || bytes.toString('base64') !== encoded ||
+  if (bytes.length > limit || bytes.toString('base64') !== encoded ||
       !bytes.subarray(0, 8).equals(signature)) throw invalid();
 
   const data = [];

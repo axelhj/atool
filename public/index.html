@@ -6,15 +6,19 @@
   <title>Atool | Board</title>
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/board.js"></script>
+  <script type="module" src="/relationship-visibility.js"></script>
 </head>
 <body class="board-page">
   <header class="toolbar">
     <button id="open-actions" type="button" aria-controls="actions" aria-expanded="false"><span aria-hidden="true">☰</span> Actions</button>
     <h1>Atool</h1>
-    <button id="new-card" type="button"><span aria-hidden="true">+</span> New card</button>
     <a href="/graph">Relationship graph</a>
     <a href="/help">Help</a>
-    <p class="drop-hint">Drop Markdown files onto the board.</p>
+    <label><input id="hide-relationships" type="checkbox"> Hide relationships</label>
+    <div class="board-toolbar-actions">
+      <p class="drop-hint">Drop Markdown files onto the board.</p>
+      <button id="new-card" type="button"><span aria-hidden="true">+</span> New card</button>
+    </div>
   </header>
   <aside id="actions" class="drawer drawer-left" aria-labelledby="actions-heading" hidden>
     <header class="dialog-header">
@@ -22,7 +26,8 @@
       <button id="close-actions" type="button">Close</button>
     </header>
     <div class="action-list">
-      <label class="file-button">Import Markdown<input id="import-files" type="file" accept=".md,.markdown" multiple></label>
+      <label class="file-button">Import Markdown<input id="import-files" type="file" accept=".md,.markdown,.png" multiple></label>
+      <label class="file-button">Import folder<input id="import-folder" type="file" webkitdirectory multiple></label>
       <button id="export" type="button" disabled>Export selected</button>
       <button id="show-archive" type="button">Archive</button>
       <a id="action-receipt" class="button" href="/api/receipt" download="RECEIPT.md" hidden>Save RECEIPT.md</a>
@@ -84,12 +89,17 @@ Verify the Markdown drop and the relationship graph.</code></pre>
         <p>Drop a card here or search by title. The direction describes the related card.</p>
         <div class="form-row">
           <label class="grow">Find card <input id="relation-search" type="search" autocomplete="off"></label>
-          <label>Direction
-            <select id="relation-direction">
-              <option value="subordinate">Subordinate</option>
-              <option value="superior">Superior</option>
-            </select>
-          </label>
+          <fieldset class="relation-direction">
+            <legend>Direction</legend>
+            <label>
+              <input type="radio" name="relation-direction" value="superior" aria-label="Superior">
+              <span class="relation-up" aria-hidden="true">↑</span>
+            </label>
+            <label>
+              <input type="radio" name="relation-direction" value="subordinate" aria-label="Subordinate" checked>
+              <span class="relation-down" aria-hidden="true">↓</span>
+            </label>
+          </fieldset>
           <label class="grow">Relation label <input id="relation-label" maxlength="160"></label>
         </div>
         <div id="relation-options" class="relation-options" hidden></div>
@@ -116,6 +126,29 @@ Verify the Markdown drop and the relationship graph.</code></pre>
     </header>
     <p id="archive-status" role="status"></p>
     <ul id="archive-list"></ul>
+  </dialog>
+
+  <dialog id="card-viewer" aria-labelledby="card-viewer-title">
+    <header class="dialog-header">
+      <div>
+        <p id="card-viewer-type" class="card-type"></p>
+        <h2 id="card-viewer-title"></h2>
+      </div>
+      <form method="dialog"><button type="submit" autofocus>Close</button></form>
+    </header>
+    <p id="card-viewer-text"></p>
+    <div id="card-viewer-images" class="card-thumbnails"></div>
+    <ul id="card-viewer-relations" class="card-relations" aria-label="Related cards"></ul>
+  </dialog>
+
+  <dialog id="image-viewer" aria-label="Image viewer">
+    <form method="dialog" class="image-viewer-close"><button type="submit" autofocus>Close</button></form>
+    <button id="previous-image" class="image-viewer-arrow" type="button" aria-label="Previous image">‹</button>
+    <figure>
+      <img id="viewer-image" alt="">
+      <figcaption id="image-caption" aria-live="polite"></figcaption>
+    </figure>
+    <button id="next-image" class="image-viewer-arrow" type="button" aria-label="Next image">›</button>
   </dialog>
 </body>
 </html>
