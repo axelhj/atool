@@ -640,12 +640,13 @@ for (const type of CARD_TYPES) {
   const label = element('label');
   const checkbox = element('input');
   checkbox.type = 'checkbox';
+  checkbox.checked = true;
   checkbox.addEventListener('change', () => {
-    if (checkbox.checked) hiddenCardTypes.add(type);
-    else hiddenCardTypes.delete(type);
+    if (checkbox.checked) hiddenCardTypes.delete(type);
+    else hiddenCardTypes.add(type);
     keepBoardScroll(() => {
       for (const { card, node } of renderedCards.values()) {
-        if (card.type === type) node.hidden = checkbox.checked;
+        if (card.type === type) node.hidden = !checkbox.checked;
       }
       updateStagingVisibility();
     });
