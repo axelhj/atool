@@ -95,7 +95,7 @@ test('copies and attaches relative PNG links during Markdown import', async t =>
   assert.equal((await upload(png)).hash, hash);
   assert.deepEqual(await readdir(imageDirectory), [hash + '.png']);
   const link = '../pictures/sample image.PNG';
-  const text = '# Plan Image card\n---\n![Preview](<../pictures/sample image.PNG>)\n[Same](../pictures/sample%20image.PNG)';
+  const text = '# Plan Image card\n---\n![Preview](<../pictures/sample image.PNG>)\n[Same](../pictures/sample%20image.PNG)\n![Reference][preview]\n\n[preview]: ../pictures/sample%20image.PNG';
   const { entries } = await request('import', { method: 'POST', body: { files: [
     { name: 'image.md', text, images: { [link]: hash } },
     { name: 'missing.md', text: '# Plan Missing PNG\n---\n[Missing](missing.png)' },
@@ -110,6 +110,14 @@ test('copies and attaches relative PNG links during Markdown import', async t =>
   const bytes = Buffer.from(png, 'base64');
   assert.deepEqual(await readFile(join(imageDirectory, hash + '.png')), bytes);
   assert.deepEqual(Buffer.from(await (await raw('/api/images/' + images[0].id)).arrayBuffer()), bytes);
+  await request('cards/' + cards[0].id + '/selection', { method: 'POST', body: { selected: true } });
+  const { folder } = await request('export', { method: 'POST', body: {}, expected: 201 });
+  const names = await readdir(folder);
+  const asset = names.find(name => name.endsWith('.png'));
+  const markdown = parseMarkdown(await readFile(join(folder, names.find(name => name.startsWith('card-'))), 'utf8'));
+  assert.equal(markdown.text, '![Preview](<./' + asset + '>)\n[Same](./' + asset +
+    ')\n![Reference][preview]\n\n[preview]: ./' + asset);
+  assert.deepEqual(await readFile(join(folder, asset)), bytes);
 });
 
 test('links the Help page and shows a valid annotated Markdown example in the results drawer', async t => {
@@ -205,7 +213,7 @@ test('persists editing, selection, movement, relationships and images and export
   const names = await readdir(exported.folder);
   assert.equal(names.length, 3);
   const index = await readFile(join(exported.folder, 'INDEX.md'), 'utf8');
-  assert.match(index, /\[Release café v2\]\(card-[^)]+\.md\)\n  - \[test\.png\]\(image-[^)]+\.png\)/);
+  assert.match(index, /\[Release café v2\]\(card-[^)]+\.md\)\n  - \[test\.png\]\(\.\/image-[^)]+\.png\)/);
   const markdown = parseMarkdown(await readFile(join(exported.folder, names.find(name => name.startsWith('card-'))), 'utf8'));
   assert.deepEqual(markdown, {
     type: 'Plan', title: 'Release café v2', text: 'Keep \u2603 and 中文.',

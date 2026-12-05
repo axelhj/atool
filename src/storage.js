@@ -6,7 +6,7 @@ import {
   relationEdge, validateCard, validateRelation, writeMarkdown,
 } from './markdown.js';
 import { validatePng } from './png.js';
-import { linkedPngPaths } from './png-links.js';
+import { linkedPngPaths, rewritePngLinks } from './png-links.js';
 import { linkedPngFile } from './project-images.js';
 
 const CELL_COUNT = COLUMNS * ROWS;
@@ -413,13 +413,23 @@ export function openStore(filename) {
             label: edge.label,
           };
         });
-        writeFileSync(join(folder, filename), writeMarkdown(card, links), 'utf8');
+        const imagePaths = new Map();
         index.push('- [' + escapeMarkdown(card.title) + '](' + filename + ')');
         for (const image of images.filter(item => item.card_id === card.id)) {
           const asset = 'image-' + image.id + '-' + (slug(image.name.slice(0, -4)) || 'attachment') + '.png';
           writeFileSync(join(folder, asset), getImage(image.id).bytes);
-          index.push('  - [' + escapeMarkdown(image.name) + '](' + asset + ')');
+          const path = './' + asset;
+          if (!imagePaths.has(image.name)) imagePaths.set(image.name, []);
+          imagePaths.get(image.name).push(path);
+          index.push('  - [' + escapeMarkdown(image.name) + '](' + path + ')');
         }
+        const destinations = new Map();
+        for (const path of linkedPngPaths(card.text)) {
+          const assets = imagePaths.get(posix.basename(path).trim());
+          if (assets?.length) destinations.set(path, assets.length > 1 ? assets.shift() : assets[0]);
+        }
+        const text = rewritePngLinks(card.text, path => destinations.get(path));
+        writeFileSync(join(folder, filename), writeMarkdown({ ...card, text }, links), 'utf8');
       }
       writeFileSync(join(folder, 'INDEX.md'), index.concat('').join('\n'), 'utf8');
     } catch (error) {
