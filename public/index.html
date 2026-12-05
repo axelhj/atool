@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Atool | Board</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/board.js"></script>
+</head>
+<body class="board-page">
+  <header class="toolbar">
+    <button id="open-actions" type="button" aria-controls="actions" aria-expanded="false"><span aria-hidden="true">☰</span> Actions</button>
+    <h1>Atool</h1>
+    <a href="/graph">Relationship graph</a>
+    <p class="drop-hint">Drop Markdown files onto the board.</p>
+  </header>
+  <aside id="actions" class="drawer drawer-left" aria-labelledby="actions-heading" hidden>
+    <header class="dialog-header">
+      <h2 id="actions-heading">Actions</h2>
+      <button id="close-actions" type="button">Close</button>
+    </header>
+    <div class="action-list">
+      <button id="new-card" type="button">New card</button>
+      <label class="file-button">Import Markdown<input id="import-files" type="file" accept=".md,.markdown" multiple></label>
+      <button id="export" type="button" disabled>Export selected</button>
+      <button id="show-archive" type="button">Archive</button>
+      <a id="action-receipt" class="button" href="/api/receipt" download="RECEIPT.md" hidden>Save RECEIPT.md</a>
+    </div>
+  </aside>
+  <aside id="receipt" class="drawer drawer-right" aria-labelledby="receipt-heading" hidden>
+    <header class="dialog-header">
+      <h2 id="receipt-heading">Import results</h2>
+      <button id="close-receipt" type="button">Dismiss</button>
+    </header>
+    <p id="receipt-summary"></p>
+    <ul id="results"></ul>
+    <a class="button" href="/api/receipt" download="RECEIPT.md">Save RECEIPT.md</a>
+  </aside>
+  <main>
+    <p id="status" role="status"></p>
+    <div id="board-layout" class="board-scroll">
+      <section id="staging" aria-labelledby="staging-heading">
+        <h2 id="staging-heading">Staging</h2>
+        <div id="staging-cards"></div>
+      </section>
+      <section id="board" aria-label="5-column by 6-row card board"></section>
+    </div>
+  </main>
+
+  <dialog id="editor" aria-labelledby="editor-heading">
+    <form id="card-form">
+      <header class="dialog-header">
+        <h2 id="editor-heading">New card</h2>
+        <button id="close-editor" type="button">Close</button>
+      </header>
+      <div class="form-row">
+        <label>Type <select id="card-type"></select></label>
+        <label class="grow">Title or step ID <input id="card-title" maxlength="160" required></label>
+      </div>
+      <label>Markdown <textarea id="card-text" rows="8" maxlength="200000"></textarea></label>
+      <fieldset id="relation-zone">
+        <legend>Related cards</legend>
+        <p>Drop a card here or search by title. The direction describes the related card.</p>
+        <div class="form-row">
+          <label class="grow">Find card <input id="relation-search" type="search" autocomplete="off"></label>
+          <label>Direction
+            <select id="relation-direction">
+              <option value="subordinate">Subordinate</option>
+              <option value="superior">Superior</option>
+            </select>
+          </label>
+          <label class="grow">Relation label <input id="relation-label" maxlength="160"></label>
+        </div>
+        <div id="relation-options" class="relation-options" hidden></div>
+        <button id="add-relation" type="button" disabled>Add relation</button>
+        <ul id="relations"></ul>
+      </fieldset>
+      <fieldset id="image-zone" hidden>
+        <legend>PNG attachments</legend>
+        <label class="file-button">Attach PNG<input id="image-files" type="file" accept=".png,image/png" multiple></label>
+        <ul id="images"></ul>
+      </fieldset>
+      <p id="editor-status" role="status"></p>
+      <footer class="dialog-actions">
+        <button id="archive-card" type="button" hidden>Archive card</button>
+        <button class="primary" type="submit">Save card</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="archive" aria-labelledby="archive-heading">
+    <header class="dialog-header">
+      <h2 id="archive-heading">Archive</h2>
+      <form method="dialog"><button>Close</button></form>
+    </header>
+    <p id="archive-status" role="status"></p>
+    <ul id="archive-list"></ul>
+  </dialog>
+</body>
+</html>

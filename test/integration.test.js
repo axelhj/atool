@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { createApp } from '../server.js';
+import { CARD_TYPES, parseMarkdown } from '../markdown.js';
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQCJj2HwADgAH+wUW+mwAAAABJRU5ErkJggg==';
+
+async function fixture(t, prepare) {
+  const folder = await mkdtemp(join(tmpdir(), 'atool-test-'));
+  const config = { database: join(folder, 'cards.sqlite'), exportRoot: join(folder, 'exports') };
+  let server;
+  let base;
+  async function stop() {
+    if (server?.listening) await new Promise(resolve => server.close(resolve));
+  }
+  async function start() {
+    server = createApp(config);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    base = 'http://127.0.0.1:' + server.address().port;
+  }
+  t.after(async () => {
+    await stop();
+    await rm(folder, { recursive: true, force: true });
+  });
+  await prepare?.(config.database);
+  await start();
+  async function raw(path, options) {
+    return fetch(base + path, options);
+  }
+  async function request(path, { method = 'GET', body, expected = 200 } = {}) {
+    const response = await raw('/api/' + path, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(data));
+    return data;
+  }
+  return { request, raw, restart: async () => { await stop(); await start(); } };
+}
+
+const seedNames = ['Plan', 'Plan Step', 'Policy', 'Issue', 'Article'].map(type => 'Example ' + type + '.md');
+
+test('serves app assets, imports examples and records a mixed batch receipt', async t => {
+  const { request, raw, restart } = await fixture(t);
+  for (const [path, content] of [
+    ['/', '5-column by 6-row card board'], ['/graph', '<svg id="graph"'], ['/vendor/svg-graph.js', 'layoutGraph'],
+    ['/styles.css', 'grid-template-rows: repeat(var(--board-rows), var(--cell-height))'],
+    ['/board.js', 'renderBoard'], ['/graph.js', 'mountViewport'],
+  ]) {
+    const response = await raw(path);
+    assert.equal(response.status, 200);
+    assert.ok((await response.text()).includes(content));
+  }
+
+  const examples = await Promise.all(seedNames.map(async name => ({ name,
+    text: await readFile(new URL('../' + name, import.meta.url), 'utf8') })));
+  const files = examples.concat([
+    { name: 'bad.md', text: '# Something Else\n---\n' },
+    { name: 'missing.md', text: '# Plan Missing\n- Related item: Absent subordinate has\n---\n' },
+    { name: 'chain.md', text: '# Plan Chain\n- Related item: Missing subordinate has\n---\n' },
+    { name: 'not-markdown.txt', text: examples[0].text },
+    { name: 'unreadable.md', error: 'decode' },
+  ]);
+  const receipt = await request('import', { method: 'POST', body: { files } });
+  assert.equal(receipt.entries.filter(row => row.cardId).length, 5);
+  assert.equal(receipt.entries.filter(row => row.error).length, 5);
+  assert.match(receipt.entries[7].error, /Missing.*missing or rejected/);
+  await restart();
+  const state = await request('state');
+  assert.deepEqual(state.receipt, receipt);
+  assert.deepEqual(state.cards.map(card => card.type), CARD_TYPES);
+  assert.ok(state.cards.every(card => card.cell === null && card.position === null));
+  assert.equal(state.relations.length, 5);
+  const download = await raw('/api/receipt');
+  assert.equal(download.headers.get('content-disposition'), 'attachment; filename="RECEIPT.md"');
+  assert.match(await download.text(), /## Accepted \(5\)[\s\S]+## Rejected \(5\)/);
+});
+
+test('persists editing, selection, movement, relationships and images and exports matching files', async t => {
+  const { request, raw, restart } = await fixture(t);
+  const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
+  const a = (await post('cards', { type: 'Plan', title: 'Release café', text: 'Plan body.' }, 201)).id;
+  const b = (await post('cards', {
+    type: 'Plan step', title: 'check-export', text: 'First\nSecond',
+    relations: [{ targetId: a, direction: 'superior', label: 'included in' }],
+  }, 201)).id;
+  await post('cards', { type: 'Issue', title: 'Release café', text: '' }, 409);
+  await post('cards', {
+    type: 'Policy', title: 'Rolled back', text: '',
+    relations: [{ targetId: 300, direction: 'superior', label: 'missing' }],
+  }, 404);
+  await request('cards/' + a, {
+    method: 'PATCH', body: { type: 'Plan', title: 'Release café v2', text: 'Keep \u2603 and 中文.' },
+  });
+  await request('cards/' + b, {
+    method: 'PATCH', expected: 400, body: {
+      type: 'Plan step', title: 'should-rollback', text: '',
+      relations: [{ targetId: b, direction: 'subordinate', label: 'invalid' }],
+    },
+  });
+  await post('cards/' + b + '/move', { cell: 14 });
+  await post('cards/' + a + '/move', { cell: 14, beforeId: b });
+  await post('cards/' + b + '/move', { cell: 14, beforeId: a });
+  await post('cards/' + a + '/move', { cell: 50 }, 400);
+  await post('cards/' + a + '/selection', { selected: 'yes' }, 400);
+  await post('cards/' + a + '/selection', { selected: true });
+  await post('cards/' + a + '/images', { name: 'fake.png', data: 'invalid' }, 400);
+  const image = (await post('cards/' + a + '/images', { name: 'test.png', data: png }, 201)).id;
+  await request('cards/' + b + '/images/' + image, { method: 'DELETE', expected: 404 });
+
+  await post('cards/' + b + '/archive', { archived: true });
+  await restart();
+  let state = await request('state');
+  assert.equal(state.cards.length, 2);
+  assert.deepEqual(state.cards[0], {
+    id: a, type: 'Plan', title: 'Release café v2', text: 'Keep \u2603 and 中文.', cell: 14,
+    position: 0, selected: 1, archived: 0,
+  });
+  assert.equal(state.cards[1].title, 'check-export');
+  assert.equal(state.cards[1].archived, 1);
+  assert.equal(state.cards[1].cell, null);
+  assert.deepEqual(state.relations, [{ superior: a, subordinate: b, label: 'included in' }]);
+  assert.deepEqual(state.images, [{ id: image, card_id: a, name: 'test.png' }]);
+  const response = await raw('/api/images/' + image);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(png, 'base64'));
+
+  const exported = await post('export', {}, 201);
+  assert.equal(exported.count, 1);
+  const names = await readdir(exported.folder);
+  assert.equal(names.length, 3);
+  const index = await readFile(join(exported.folder, 'INDEX.md'), 'utf8');
+  assert.match(index, /\[Release café v2\]\(card-[^)]+\.md\)\n  - \[test\.png\]\(image-[^)]+\.png\)/);
+  const markdown = parseMarkdown(await readFile(join(exported.folder, names.find(name => name.startsWith('card-'))), 'utf8'));
+  assert.deepEqual(markdown, {
+    type: 'Plan', title: 'Release café v2', text: 'Keep \u2603 and 中文.',
+    relations: [{ title: 'check-export', direction: 'subordinate', label: 'included in' }],
+  });
+  assert.deepEqual(await readFile(join(exported.folder, names.find(name => name.endsWith('.png')))), Buffer.from(png, 'base64'));
+  await post('cards/' + b + '/archive', { archived: false });
+  state = await request('state');
+  assert.equal(state.cards.find(card => card.id === b).cell, null);
+  assert.equal(state.relations.length, 1);
+  await request('cards/' + a + '/images/' + image, { method: 'DELETE' });
+  assert.equal((await raw('/api/images/' + image)).status, 404);
+  await request('cards/' + a, {
+    method: 'PATCH', body: { type: 'Plan', title: 'Release café v2', text: 'Plan body.', relations: [] },
+  });
+  assert.equal((await request('state')).relations.length, 0);
+});
+
+test('stages new cards and enforces seven cards per cell on a full 5-by-6 grid', async t => {
+  const { request } = await fixture(t);
+  const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
+  const files = Array.from({ length: 211 }, (_, index) => ({
+    name: 'card-' + index + '.md', text: '# Article Card ' + index + '\n---\nContent',
+  }));
+  const { entries } = await post('import', { files });
+  assert.equal(entries.filter(entry => entry.cardId).length, 211);
+  assert.ok((await request('state')).cards.every(card => card.cell === null));
+  for (const [index, entry] of entries.slice(0, 210).entries()) {
+    await post('cards/' + entry.cardId + '/move', { cell: Math.floor(index / 7) });
+  }
+  const stagedId = entries.at(-1).cardId;
+  await post('cards/' + stagedId + '/move', { cell: 29 }, 409);
+  await post('cards/' + stagedId + '/move', { cell: 30 }, 400);
+  const created = await post('cards', { type: 'Plan', title: 'Another staged card', text: '' }, 201);
+  const latest = (await request('state')).cards;
+  assert.equal(latest.filter(card => card.cell === 29).length, 7);
+  assert.deepEqual(latest.filter(card => card.cell === null).map(card => card.id), [stagedId, created.id]);
+});
+
+test('migrates existing board positions, selections, relationships and images without losing overflowing cards', async t => {
+  const { request, raw, restart } = await fixture(t, database => {
+    const db = new DatabaseSync(database);
+    db.exec(`
+      CREATE TABLE cards (
+        id INTEGER PRIMARY KEY, type TEXT NOT NULL, title TEXT NOT NULL UNIQUE,
+        text TEXT NOT NULL, cell INTEGER CHECK (cell BETWEEN 0 AND 49), position INTEGER,
+        selected INTEGER NOT NULL, archived INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX board_order ON cards (cell, position);
+      CREATE TABLE relations (superior INTEGER REFERENCES cards(id), subordinate INTEGER REFERENCES cards(id),
+        label TEXT, PRIMARY KEY (superior, subordinate, label)) STRICT;
+      CREATE TABLE images (id INTEGER PRIMARY KEY, card_id INTEGER REFERENCES cards(id), name TEXT, bytes BLOB) STRICT;
+    `);
+    const insert = db.prepare("INSERT INTO cards VALUES (?, 'Plan', ?, '', ?, ?, ?, ?)");
+    for (let id = 1; id <= 7; id++) insert.run(id, 'Legacy ' + id, 48, id - 1, 0, 0);
+    insert.run(8, 'Overflow', 49, 0, 1, 0);
+    insert.run(9, 'Archived', null, null, 0, 1);
+    db.exec("INSERT INTO relations VALUES (1, 8, 'includes')");
+    db.prepare("INSERT INTO images VALUES (1, 8, 'example.png', ?)").run(Buffer.from(png, 'base64'));
+    db.close();
+  });
+  const state = await request('state');
+  assert.equal(state.cards.length, 9);
+  assert.deepEqual(state.cards.filter(card => card.cell === 24).map(card => card.position), [0, 1, 2, 3, 4, 5, 6]);
+  assert.equal(state.cards.find(card => card.id === 8).cell, null);
+  assert.equal(state.cards.find(card => card.id === 8).selected, 1);
+  assert.equal(state.cards.find(card => card.id === 9).archived, 1);
+  assert.deepEqual(state.relations, [{ superior: 1, subordinate: 8, label: 'includes' }]);
+  assert.deepEqual(Buffer.from(await (await raw('/api/images/1')).arrayBuffer()), Buffer.from(png, 'base64'));
+  await restart();
+  assert.deepEqual(await request('state'), state);
+});

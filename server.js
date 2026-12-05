@@ -1,0 +1,155 @@
+import { createServer } from 'node:http';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { InputError } from './markdown.js';
+import { openStore } from './storage.js';
+
+const root = dirname(fileURLToPath(import.meta.url));
+const jsonType = 'application/json; charset=utf-8';
+const markdownType = 'text/markdown; charset=utf-8';
+const javascriptType = 'text/javascript; charset=utf-8';
+const assets = new Map([
+  ['/', ['public/index.html', 'text/html; charset=utf-8']],
+  ['/graph', ['public/graph.html', 'text/html; charset=utf-8']],
+  ['/styles.css', ['public/styles.css', 'text/css; charset=utf-8']],
+  ['/board.js', ['public/board.js', javascriptType]],
+  ['/graph.js', ['public/graph.js', javascriptType]],
+  ['/search.js', ['public/search.js', javascriptType]],
+  ['/markdown.js', ['markdown.js', javascriptType]],
+  ['/vendor/svg-graph.js', ['public/vendor/svg-graph.js', javascriptType]],
+]);
+
+async function readJson(request) {
+  if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
+    throw new InputError('Expected an application/json body.', 415);
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > 16 * 1024 * 1024) {
+      request.resume();
+      throw new InputError('Request exceeds 16 MiB.', 413);
+    }
+    chunks.push(chunk);
+  }
+  try {
+    const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
+    return data;
+  } catch {
+    throw new InputError('Expected a valid UTF-8 JSON object.');
+  }
+}
+
+export function createApp({
+  database = join(root, 'data', 'atool.sqlite'),
+  exportRoot = join(root, 'exports'),
+  examples = false,
+} = {}) {
+  if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
+  const store = openStore(database);
+  if (examples && !store.snapshot().cards.length) {
+    const exampleFiles = ['Plan', 'Plan Step', 'Policy', 'Issue', 'Article'].map(type => {
+      const name = 'Example ' + type + '.md';
+      return { name, text: readFileSync(join(root, name), 'utf8') };
+    });
+    const receipt = store.importCards(exampleFiles);
+    if (receipt.entries.some(entry => entry.error)) {
+      store.close();
+      throw new Error('Example files failed to import: ' + JSON.stringify(receipt.entries));
+    }
+  }
+
+  const server = createServer(async (request, response) => {
+    function send(code, contentType, data, headers) {
+      response.writeHead(code, {
+        'Content-Type': contentType,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        ...headers,
+      });
+      response.end(data);
+    }
+    function json(data, code = 200) {
+      send(code, jsonType, JSON.stringify(data));
+    }
+
+    try {
+      const host = request.headers.host;
+      const port = server.address().port;
+      if (host !== '127.0.0.1:' + port && host !== 'localhost:' + port) {
+        throw new InputError('Use the localhost address to open the app.', 403);
+      }
+      if (request.headers.origin && request.headers.origin !== 'http://' + host) {
+        throw new InputError('Requests must come from the app.', 403);
+      }
+      const method = request.method;
+      const path = new URL(request.url, 'http://' + host).pathname;
+      if (method === 'GET') {
+        if (assets.has(path)) {
+          const [asset, type] = assets.get(path);
+          return send(200, type, readFileSync(join(root, asset)));
+        }
+        if (path === '/api/state') return json(store.snapshot());
+        if (path === '/api/receipt') {
+          return send(200, markdownType, store.receiptMarkdown(), {
+            'Content-Disposition': 'attachment; filename="RECEIPT.md"',
+          });
+        }
+        const image = /^\/api\/images\/([1-9]\d*)$/.exec(path);
+        if (image) return send(200, 'image/png', store.getImage(Number(image[1])).bytes);
+      }
+      if (method === 'POST' && path === '/api/cards') {
+        return json({ id: store.saveCard(await readJson(request)) }, 201);
+      }
+      if (method === 'POST' && path === '/api/import') {
+        return json(store.importCards((await readJson(request)).files));
+      }
+      if (method === 'POST' && path === '/api/export') {
+        await readJson(request);
+        return json(store.exportSelected(exportRoot), 201);
+      }
+      const card = /^\/api\/cards\/([1-9]\d*)(?:\/(move|selection|archive|images)(?:\/([1-9]\d*))?)?$/.exec(path);
+      if (card) {
+        const [, number, action, image] = card;
+        const id = Number(number);
+        if (!action && method === 'PATCH') {
+          return json({ id: store.saveCard(await readJson(request), id) });
+        }
+        if (action === 'images' && image && method === 'DELETE') {
+          store.removeImage(id, Number(image));
+          return json({ ok: true });
+        }
+        if (action && !image && method === 'POST') {
+          const data = await readJson(request);
+          if (action === 'images') return json({ id: store.addImage(id, data) }, 201);
+          if (action === 'move') store.moveCard(id, data.cell, data.beforeId);
+          if (action === 'selection') store.selectCard(id, data.selected);
+          if (action === 'archive') {
+            if (typeof data.archived !== 'boolean') throw new InputError('Archive state must be true or false.');
+            store.setArchived(id, data.archived);
+          }
+          return json({ ok: true });
+        }
+      }
+      throw new InputError('Page or API route not found.', 404);
+    } catch (error) {
+      if (!(error instanceof InputError)) console.error(error);
+      json({ error: error instanceof InputError ? error.message : 'The app could not complete the request.' }, error.status ?? 500);
+    }
+  });
+  server.once('close', () => store.close());
+  return server;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const port = Number(process.env.PORT ?? 3210);
+  const server = createApp({ examples: process.argv.includes('--examples') });
+  server.listen(port, '127.0.0.1', () => {
+    console.log('Atool is running at http://127.0.0.1:' + server.address().port);
+  });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server.close());
+}

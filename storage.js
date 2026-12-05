@@ -1,0 +1,351 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, mkdtempSync, writeFileSync, readdirSync, unlinkSync, rmdirSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  CARD_TYPES, COLUMNS, ROWS, CELL_LIMIT, InputError, inline, parseMarkdown,
+  relationEdge, validateCard, validateRelation, writeMarkdown,
+} from './markdown.js';
+import { validatePng } from './png.js';
+
+const CELL_COUNT = COLUMNS * ROWS;
+
+const escapeMarkdown = value => String(value).replace(/[\`*_{}\[\]<>#!|]/g, '\$&');
+const slug = value => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+
+function cardTable(name) {
+  return `CREATE TABLE IF NOT EXISTS ${name} (
+      id INTEGER PRIMARY KEY,
+      type TEXT NOT NULL CHECK (type IN (${CARD_TYPES.map(type => "'" + type + "'").join(', ')})),
+      title TEXT NOT NULL UNIQUE CHECK (length(title) > 0),
+      text TEXT NOT NULL,
+      cell INTEGER CHECK (cell BETWEEN 0 AND ${CELL_COUNT - 1}),
+      position INTEGER CHECK (position BETWEEN 0 AND ${CELL_LIMIT - 1}),
+      selected INTEGER NOT NULL DEFAULT 0 CHECK (selected IN (0, 1)),
+      archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+      CHECK (
+        (archived = 1 AND cell IS NULL AND position IS NULL AND selected = 0)
+        OR (archived = 0 AND ((cell IS NULL) = (position IS NULL)))
+      )
+    ) STRICT;`;
+}
+
+function migrateBoard(db) {
+  db.exec('PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;');
+  try {
+    if (db.prepare('PRAGMA user_version').get().user_version === 0) {
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cards'").get()) {
+        db.exec(`
+          ${cardTable('new_cards')}
+          WITH mapped AS (
+            SELECT *, (cell / 10) * ${COLUMNS} + (cell % 10) / 2 AS new_cell
+            FROM cards
+          ), ordered AS (
+            SELECT *, row_number() OVER (PARTITION BY new_cell ORDER BY cell, position, id) - 1 AS new_position
+            FROM mapped
+          )
+          INSERT INTO new_cards (id, type, title, text, cell, position, selected, archived)
+          SELECT id, type, title, text,
+            CASE WHEN new_position < ${CELL_LIMIT} THEN new_cell END,
+            CASE WHEN new_cell IS NOT NULL AND new_position < ${CELL_LIMIT} THEN new_position END,
+            selected, archived
+          FROM ordered;
+          DROP TABLE cards;
+          ALTER TABLE new_cards RENAME TO cards;
+        `);
+        if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Card migration would break a relationship or attachment.');
+      }
+      db.exec('PRAGMA user_version = 1;');
+    }
+    db.exec('COMMIT;');
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+}
+
+export function openStore(filename) {
+  const db = new DatabaseSync(filename);
+  db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
+  migrateBoard(db);
+  db.exec(`
+    ${cardTable('cards')}
+    CREATE INDEX IF NOT EXISTS board_order ON cards (cell, position);
+    CREATE TABLE IF NOT EXISTS relations (
+      superior INTEGER NOT NULL REFERENCES cards(id),
+      subordinate INTEGER NOT NULL REFERENCES cards(id),
+      label TEXT NOT NULL CHECK (length(label) > 0),
+      PRIMARY KEY (superior, subordinate, label),
+      CHECK (superior <> subordinate)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS images (
+      id INTEGER PRIMARY KEY,
+      card_id INTEGER NOT NULL REFERENCES cards(id),
+      name TEXT NOT NULL,
+      bytes BLOB NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+  `);
+
+  function transaction(work) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function getCard(id, active = false) {
+    const card = db.prepare('SELECT * FROM cards WHERE id = ?').get(id);
+    if (!card || (active && card.archived)) throw new InputError('Card not found.', 404);
+    return card;
+  }
+
+  function snapshot() {
+    return {
+      cards: db.prepare('SELECT * FROM cards ORDER BY archived, cell, position, id').all(),
+      relations: db.prepare('SELECT * FROM relations ORDER BY superior, subordinate, label').all(),
+      images: db.prepare('SELECT id, card_id, name FROM images ORDER BY id').all(),
+      receipt: JSON.parse(db.prepare("SELECT value FROM metadata WHERE key = 'receipt'").get()?.value ?? 'null'),
+    };
+  }
+
+  function checkTitle(title, id = 0) {
+    if (db.prepare('SELECT 1 FROM cards WHERE title = ? AND id <> ?').get(title, id)) {
+      throw new InputError('A card with that title already exists.', 409);
+    }
+  }
+
+  function insertCard({ type, title, text }) {
+    return Number(db.prepare('INSERT INTO cards (type, title, text) VALUES (?, ?, ?)')
+      .run(type, title, text).lastInsertRowid);
+  }
+
+  function insertEdge({ superior, subordinate, label }) {
+    db.prepare('INSERT INTO relations VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(superior, subordinate, label);
+  }
+
+  function saveRelations(id, relations) {
+    if (!Array.isArray(relations)) throw new InputError('Expected an array of relations.');
+    const previous = db.prepare('SELECT * FROM relations WHERE superior = ? OR subordinate = ?').all(id, id);
+    const edges = relations.map(relation => {
+      const validated = validateRelation(relation);
+      if (!Number.isSafeInteger(relation.targetId) || relation.targetId < 1) {
+        throw new InputError('Each relation must reference a card ID.');
+      }
+      const target = getCard(relation.targetId);
+      const edge = relationEdge(id, target.id, validated);
+      if (target.archived && !previous.some(old => old.superior === edge.superior &&
+          old.subordinate === edge.subordinate && old.label === edge.label)) {
+        throw new InputError('New relations require an active card.');
+      }
+      return edge;
+    });
+    db.prepare('DELETE FROM relations WHERE superior = ? OR subordinate = ?').run(id, id);
+    edges.forEach(insertEdge);
+  }
+
+  function saveCard(input, id) {
+    const card = validateCard(input);
+    return transaction(() => {
+      if (id) getCard(id, true);
+      checkTitle(card.title, id);
+      if (id) {
+        db.prepare('UPDATE cards SET type = ?, title = ?, text = ? WHERE id = ?')
+          .run(card.type, card.title, card.text, id);
+      } else {
+        id = insertCard(card);
+      }
+      if (Object.hasOwn(input, 'relations')) saveRelations(id, input.relations);
+      return id;
+    });
+  }
+
+  function importCards(files) {
+    if (!Array.isArray(files) || !files.length || files.length > 500) {
+      throw new InputError('Provide a batch of 1–500 Markdown files.');
+    }
+    return transaction(() => {
+      const existing = new Map(db.prepare('SELECT id, title FROM cards').all().map(row => [row.title, row.id]));
+      const seen = new Set();
+      const candidates = new Map();
+      const entries = files.map((file, index) => {
+        const name = typeof file?.name === 'string' && file.name.trim()
+          ? file.name.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 255)
+          : 'File ' + (index + 1);
+        const entry = { name };
+        try {
+          if (!/\.(?:md|markdown)$/i.test(name)) throw new InputError('Expected a Markdown file extension.');
+          if (file.error) throw new InputError('The file could not be read as UTF-8 Markdown.');
+          const card = parseMarkdown(file.text);
+          if (existing.has(card.title) || seen.has(card.title)) throw new InputError('Duplicate title “' + card.title + '”.');
+          seen.add(card.title);
+          if (card.relations.some(relation => relation.title === card.title)) {
+            throw new InputError('A card cannot be related to itself.');
+          }
+          candidates.set(card.title, { card, entry });
+        } catch (error) {
+          if (!(error instanceof InputError)) throw error;
+          entry.error = error.message;
+        }
+        return entry;
+      });
+
+      // Removing an invalid candidate can invalidate cards that refer to it.
+      let changed;
+      do {
+        changed = false;
+        for (const [title, { card, entry }] of candidates) {
+          const missing = card.relations.find(relation => !existing.has(relation.title) && !candidates.has(relation.title));
+          if (!missing) continue;
+          entry.error = 'Related card “' + missing.title + '” is missing or rejected.';
+          candidates.delete(title);
+          changed = true;
+        }
+      } while (changed);
+
+      for (const [title, { card, entry }] of candidates) {
+        entry.cardId = insertCard(card);
+        existing.set(title, entry.cardId);
+      }
+      for (const { card, entry } of candidates.values()) {
+        for (const relation of card.relations) insertEdge(relationEdge(entry.cardId, existing.get(relation.title), relation));
+      }
+      const receipt = { timestamp: new Date().toISOString(), entries };
+      db.prepare(`INSERT INTO metadata VALUES ('receipt', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`)
+        .run(JSON.stringify(receipt));
+      return receipt;
+    });
+  }
+
+  function cellIds(cell, excluded) {
+    return db.prepare('SELECT id FROM cards WHERE cell = ? AND id <> ? ORDER BY position').all(cell, excluded)
+      .map(row => row.id);
+  }
+
+  function place(cell, ids) {
+    const update = db.prepare('UPDATE cards SET cell = ?, position = ? WHERE id = ?');
+    ids.forEach((id, position) => update.run(cell, position, id));
+  }
+
+  function moveCard(id, cell, beforeId) {
+    if (!Number.isInteger(cell) || cell < 0 || cell >= CELL_COUNT) throw new InputError('Invalid board cell.');
+    transaction(() => {
+      const card = getCard(id, true);
+      if (beforeId === id && cell === card.cell) return;
+      const destination = cellIds(cell, id);
+      if (destination.length >= CELL_LIMIT) throw new InputError('This cell already has seven cards.', 409);
+      const index = beforeId == null ? destination.length : destination.indexOf(beforeId);
+      if (index === -1) throw new InputError('The target card is no longer in that cell.', 409);
+      destination.splice(index, 0, id);
+      if (card.cell !== null && card.cell !== cell) place(card.cell, cellIds(card.cell, id));
+      place(cell, destination);
+    });
+  }
+
+  function selectCard(id, selected) {
+    if (typeof selected !== 'boolean') throw new InputError('Selection must be true or false.');
+    transaction(() => {
+      getCard(id, true);
+      db.prepare('UPDATE cards SET selected = ? WHERE id = ?').run(Number(selected), id);
+    });
+  }
+
+  function setArchived(id, archived) {
+    transaction(() => {
+      const card = getCard(id);
+      if (Boolean(card.archived) === archived) return;
+      if (archived) {
+        db.prepare('UPDATE cards SET archived = 1, selected = 0, cell = NULL, position = NULL WHERE id = ?').run(id);
+        if (card.cell !== null) place(card.cell, cellIds(card.cell, id));
+      } else {
+        db.prepare('UPDATE cards SET archived = 0 WHERE id = ?').run(id);
+      }
+    });
+  }
+
+  function addImage(id, input) {
+    const name = inline(input?.name, 'PNG filename', 220);
+    if (!/\.png$/i.test(name) || /[/\\]/.test(name)) throw new InputError('Expected a PNG filename.');
+    const bytes = validatePng(input.data);
+    return transaction(() => {
+      getCard(id, true);
+      return Number(db.prepare('INSERT INTO images (card_id, name, bytes) VALUES (?, ?, ?)').run(id, name, bytes).lastInsertRowid);
+    });
+  }
+
+  function getImage(id) {
+    const image = db.prepare('SELECT * FROM images WHERE id = ?').get(id);
+    if (!image) throw new InputError('Image not found.', 404);
+    return image;
+  }
+
+  function removeImage(cardId, imageId) {
+    transaction(() => {
+      getCard(cardId, true);
+      if (!db.prepare('DELETE FROM images WHERE id = ? AND card_id = ?').run(imageId, cardId).changes) {
+        throw new InputError('Image not found on this card.', 404);
+      }
+    });
+  }
+
+  function receiptMarkdown() {
+    const receipt = snapshot().receipt;
+    if (!receipt) throw new InputError('Drop Markdown files to create a receipt.', 404);
+    const accepted = receipt.entries.filter(entry => !entry.error);
+    const rejected = receipt.entries.filter(entry => entry.error);
+    return ['# Import receipt', '', receipt.timestamp, '',
+      '## Accepted (' + accepted.length + ')', '',
+      ...accepted.map(entry => '- ' + escapeMarkdown(entry.name)),
+      '', '## Rejected (' + rejected.length + ')', '',
+      ...rejected.map(entry => '- ' + escapeMarkdown(entry.name) + ' — ' + escapeMarkdown(entry.error)), ''].join('\n');
+  }
+
+  function exportSelected(root) {
+    const { cards, relations, images } = snapshot();
+    const selected = cards.filter(card => card.selected);
+    if (!selected.length) throw new InputError('Select at least one card to export.');
+    const titles = new Map(cards.map(card => [card.id, card.title]));
+    mkdirSync(root, { recursive: true });
+    const date = new Date().toISOString().slice(0, 10);
+    const folder = mkdtempSync(join(root, 'cards-' + date + '-'));
+    const index = ['# Exported cards', ''];
+    try {
+      for (const card of selected) {
+        const filename = 'card-' + card.id + '-' + (slug(card.title) || 'card') + '.md';
+        const links = relations.filter(edge => edge.superior === card.id || edge.subordinate === card.id).map(edge => {
+          const otherIsSubordinate = edge.superior === card.id;
+          return {
+            title: titles.get(otherIsSubordinate ? edge.subordinate : edge.superior),
+            direction: otherIsSubordinate ? 'subordinate' : 'superior',
+            label: edge.label,
+          };
+        });
+        writeFileSync(join(folder, filename), writeMarkdown(card, links), 'utf8');
+        index.push('- [' + escapeMarkdown(card.title) + '](' + filename + ')');
+        for (const image of images.filter(item => item.card_id === card.id)) {
+          const asset = 'image-' + image.id + '-' + (slug(image.name.slice(0, -4)) || 'attachment') + '.png';
+          writeFileSync(join(folder, asset), getImage(image.id).bytes);
+          index.push('  - [' + escapeMarkdown(image.name) + '](' + asset + ')');
+        }
+      }
+      writeFileSync(join(folder, 'INDEX.md'), index.concat('').join('\n'), 'utf8');
+    } catch (error) {
+      // Only remove files in the newly created export folder.
+      for (const entry of readdirSync(folder)) unlinkSync(join(folder, entry));
+      rmdirSync(folder);
+      throw error;
+    }
+    return { folder, count: selected.length };
+  }
+
+  return {
+    snapshot, saveCard, importCards, moveCard, selectCard, setArchived,
+    addImage, getImage, removeImage, receiptMarkdown, exportSelected, close: () => db.close(),
+  };
+}
