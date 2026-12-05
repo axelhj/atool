@@ -26,6 +26,13 @@
       <button id="show-archive" type="button">Archive</button>
       <a id="action-receipt" class="button" href="/api/receipt" download="RECEIPT.md" hidden>Save RECEIPT.md</a>
     </div>
+    <section class="action-stats" aria-labelledby="stats-heading">
+      <h3 id="stats-heading">Database statistics</h3>
+      <p id="card-total"></p>
+      <dl id="card-counts"></dl>
+      <p id="relation-total"></p>
+      <dl id="relation-counts"></dl>
+    </section>
   </aside>
   <aside id="receipt" class="drawer drawer-right" aria-labelledby="receipt-heading" hidden>
     <header class="dialog-header">

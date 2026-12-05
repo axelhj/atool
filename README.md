@@ -17,6 +17,8 @@ Drop structured Markdown files on the board or use **Actions → Import Markdown
 
 Select cards and use **Actions → Export selected** to write them into a new folder under `exports/`. Its `INDEX.md` lists the Markdown files and their PNG attachments. Exported Markdown preserves names of related cards outside the selection. Import those related cards in the same batch or use a database that already contains them.
 
+**Actions** also shows database totals by card type and by relationship label. The totals include staged and archived cards and their relationships.
+
 ## Markdown format
 
 ```markdown

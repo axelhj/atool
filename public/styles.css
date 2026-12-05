@@ -66,6 +66,18 @@ button.primary { color: white; background: var(--blue); border-color: var(--blue
 }
 .action-list { display: grid; gap: .45rem; }
 .action-list > * { text-align: left; }
+.action-stats {
+  border-top: 1px solid var(--line);
+  margin-top: 1rem;
+  padding-top: .75rem;
+  font-size: .9rem;
+}
+.action-stats h3 { font-size: 1rem; margin: 0 0 .45rem; }
+.action-stats p { font-weight: 650; }
+.action-stats dl { margin: .25rem 0 .65rem; }
+.action-stats dl > div { display: flex; justify-content: space-between; gap: .5rem; }
+.action-stats dt { overflow-wrap: anywhere; }
+.action-stats dd { margin: 0; font-variant-numeric: tabular-nums; }
 
 .file-button { position: relative; }
 .file-button input { position: absolute; width: 1px; height: 1px; opacity: 0; }

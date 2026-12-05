@@ -72,6 +72,7 @@ async function refresh() {
   state = await api('state');
   renderBoard();
   renderReceipt();
+  renderStats();
   if (editor.open) renderImages();
   if (archive.open) renderArchive();
 }
@@ -144,6 +145,27 @@ function renderReceipt() {
   byId('results').replaceChildren(...entries.map(entry => element('li',
     entry.error ? 'Rejected: ' + entry.name + ' — ' + entry.error : 'Accepted: ' + entry.name,
     entry.error ? 'error' : undefined)));
+}
+
+function renderStats() {
+  const cardCounts = new Map(CARD_TYPES.map(type => [type, 0]));
+  const relationCounts = new Map();
+  for (const card of state.cards) cardCounts.set(card.type, cardCounts.get(card.type) + 1);
+  for (const { label } of state.relations) relationCounts.set(label, (relationCounts.get(label) ?? 0) + 1);
+
+  byId('card-total').textContent = 'Cards (including archived): ' + state.cards.length;
+  byId('relation-total').textContent = 'Relationships: ' + state.relations.length + ' across ' +
+    relationCounts.size + (relationCounts.size === 1 ? ' type' : ' types');
+  byId('card-counts').replaceChildren(...countRows(cardCounts));
+  byId('relation-counts').replaceChildren(...countRows([...relationCounts].sort(([a], [b]) => a.localeCompare(b))));
+}
+
+function countRows(counts) {
+  return Array.from(counts, ([label, count]) => {
+    const row = element('div');
+    row.append(element('dt', label), element('dd', String(count)));
+    return row;
+  });
 }
 
 function highlightCell(event) {
