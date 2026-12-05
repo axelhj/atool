@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { InputError } from './markdown.js';
 import { openStore } from './storage.js';
 
-const root = dirname(fileURLToPath(import.meta.url));
+const root = fileURLToPath(new URL('../', import.meta.url));
 const jsonType = 'application/json; charset=utf-8';
 const markdownType = 'text/markdown; charset=utf-8';
 const javascriptType = 'text/javascript; charset=utf-8';
@@ -13,11 +13,11 @@ const assets = new Map([
   ['/', ['public/index.html', 'text/html; charset=utf-8']],
   ['/graph', ['public/graph.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['public/styles.css', 'text/css; charset=utf-8']],
-  ['/board.js', ['public/board.js', javascriptType]],
-  ['/graph.js', ['public/graph.js', javascriptType]],
-  ['/search.js', ['public/search.js', javascriptType]],
-  ['/markdown.js', ['markdown.js', javascriptType]],
-  ['/vendor/svg-graph.js', ['public/vendor/svg-graph.js', javascriptType]],
+  ['/board.js', ['src/public/board.js', javascriptType]],
+  ['/graph.js', ['src/public/graph.js', javascriptType]],
+  ['/search.js', ['src/public/search.js', javascriptType]],
+  ['/markdown.js', ['src/markdown.js', javascriptType]],
+  ['/vendor/svg-graph.js', ['src/public/vendor/svg-graph.js', javascriptType]],
 ]);
 
 async function readJson(request) {

@@ -4,10 +4,10 @@ A local card board and relationship graph. Requires Node.js 22.13 or later with 
 
 ```sh
 node --test
-node server.js --examples
+node src/server.js --examples
 ```
 
-Open [the board](http://127.0.0.1:3210/) or [the graph](http://127.0.0.1:3210/graph). The `--examples` flag loads the five root-level example cards when the database is empty. Run `node server.js` to skip this step. Set the `PORT` environment variable to use a different port.
+Open [the board](http://127.0.0.1:3210/) or [the graph](http://127.0.0.1:3210/graph). The `--examples` flag loads the five root-level example cards when the database is empty. Run `node src/server.js` to skip this step. Set the `PORT` environment variable to use a different port.
 
 ## Board
 

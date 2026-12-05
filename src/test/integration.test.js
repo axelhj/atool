@@ -61,7 +61,7 @@ test('serves app assets, imports examples and records a mixed batch receipt', as
   }
 
   const examples = await Promise.all(seedNames.map(async name => ({ name,
-    text: await readFile(new URL('../' + name, import.meta.url), 'utf8') })));
+    text: await readFile(new URL('../../' + name, import.meta.url), 'utf8') })));
   const files = examples.concat([
     { name: 'bad.md', text: '# Something Else\n---\n' },
     { name: 'missing.md', text: '# Plan Missing\n- Related item: Absent subordinate has\n---\n' },
