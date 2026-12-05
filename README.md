@@ -11,7 +11,7 @@ Open [the board](http://127.0.0.1:3210/) or [the graph](http://127.0.0.1:3210/gr
 
 ## Board
 
-New, imported, and restored cards appear in **Staging** above the 5-column by 6-row grid. Drag a card into one of the grid's 30 cells, or drop it over another card to change their order. Each cell has room for seven cards. Click a title to open its editor. Drag a card into **Related cards** or find it by title, set its direction and label, then save. PNG files can be attached after a card has been created. **Actions → Archive** lists archived cards and lets you restore them.
+**+ New card** adds a blank Plan card to **Staging**. Imported and restored cards also appear there. Drag a card into one of the 30 cells in the 5-column by 6-row grid, or drop it over another card to change their order. Each cell has room for seven cards. Click a card to open its editor, or use its pencil button to rename it inline. Click **more** at the end of a shortened card preview to expand it. Click the expanded text to collapse it. Drag a card into **Related cards** or find it by title, set its direction and label, then save. PNG files can be attached after a card has been created. **Actions → Archive** lists archived cards and lets you restore them.
 
 Drop structured Markdown files on the board or use **Actions → Import Markdown**. Import files that refer to each other together. After a drop, the dismissible **Import results** drawer lists accepted and rejected files. Download `RECEIPT.md` from the drawer or from **Actions**.
 

@@ -106,6 +106,10 @@ export function createApp({
       if (method === 'POST' && path === '/api/cards') {
         return json({ id: store.saveCard(await readJson(request)) }, 201);
       }
+      if (method === 'POST' && path === '/api/cards/quick-add') {
+        await readJson(request);
+        return json({ id: store.createBlankCard() }, 201);
+      }
       if (method === 'POST' && path === '/api/import') {
         return json(store.importCards((await readJson(request)).files));
       }
@@ -113,18 +117,22 @@ export function createApp({
         await readJson(request);
         return json(store.exportSelected(exportRoot), 201);
       }
-      const card = /^\/api\/cards\/([1-9]\d*)(?:\/(move|selection|archive|images)(?:\/([1-9]\d*))?)?$/.exec(path);
+      const card = /^\/api\/cards\/([1-9]\d*)(?:\/(title|move|selection|archive|images)(?:\/([1-9]\d*))?)?$/.exec(path);
       if (card) {
         const [, number, action, image] = card;
         const id = Number(number);
         if (!action && method === 'PATCH') {
           return json({ id: store.saveCard(await readJson(request), id) });
         }
+        if (action === 'title' && !image && method === 'PATCH') {
+          store.renameCard(id, (await readJson(request)).title);
+          return json({ ok: true });
+        }
         if (action === 'images' && image && method === 'DELETE') {
           store.removeImage(id, Number(image));
           return json({ ok: true });
         }
-        if (action && !image && method === 'POST') {
+        if (action && action !== 'title' && !image && method === 'POST') {
           const data = await readJson(request);
           if (action === 'images') return json({ id: store.addImage(id, data) }, 201);
           if (action === 'move') store.moveCard(id, data.cell, data.beforeId);

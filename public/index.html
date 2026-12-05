@@ -11,6 +11,7 @@
   <header class="toolbar">
     <button id="open-actions" type="button" aria-controls="actions" aria-expanded="false"><span aria-hidden="true">☰</span> Actions</button>
     <h1>Atool</h1>
+    <button id="new-card" type="button"><span aria-hidden="true">+</span> New card</button>
     <a href="/graph">Relationship graph</a>
     <a href="/help">Help</a>
     <p class="drop-hint">Drop Markdown files onto the board.</p>
@@ -21,7 +22,6 @@
       <button id="close-actions" type="button">Close</button>
     </header>
     <div class="action-list">
-      <button id="new-card" type="button">New card</button>
       <label class="file-button">Import Markdown<input id="import-files" type="file" accept=".md,.markdown" multiple></label>
       <button id="export" type="button" disabled>Export selected</button>
       <button id="show-archive" type="button">Archive</button>
@@ -60,7 +60,7 @@ Verify the Markdown drop and the relationship graph.</code></pre>
   <main>
     <p id="status" role="status"></p>
     <div id="board-layout" class="board-scroll">
-      <section id="staging" aria-labelledby="staging-heading">
+      <section id="staging" aria-labelledby="staging-heading" hidden>
         <h2 id="staging-heading">Staging</h2>
         <div id="staging-cards"></div>
       </section>
@@ -71,7 +71,7 @@ Verify the Markdown drop and the relationship graph.</code></pre>
   <dialog id="editor" aria-labelledby="editor-heading">
     <form id="card-form">
       <header class="dialog-header">
-        <h2 id="editor-heading">New card</h2>
+        <h2 id="editor-heading">Edit card</h2>
         <button id="close-editor" type="button">Close</button>
       </header>
       <div class="form-row">
@@ -96,14 +96,14 @@ Verify the Markdown drop and the relationship graph.</code></pre>
         <button id="add-relation" type="button" disabled>Add relation</button>
         <ul id="relations"></ul>
       </fieldset>
-      <fieldset id="image-zone" hidden>
+      <fieldset id="image-zone">
         <legend>PNG attachments</legend>
         <label class="file-button">Attach PNG<input id="image-files" type="file" accept=".png,image/png" multiple></label>
         <ul id="images"></ul>
       </fieldset>
       <p id="editor-status" role="status"></p>
       <footer class="dialog-actions">
-        <button id="archive-card" type="button" hidden>Archive card</button>
+        <button id="archive-card" type="button">Archive card</button>
         <button class="primary" type="submit">Save card</button>
       </footer>
     </form>

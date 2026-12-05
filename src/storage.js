@@ -126,6 +126,23 @@ export function openStore(filename) {
       .run(type, title, text).lastInsertRowid);
   }
 
+  function createBlankCard() {
+    return transaction(() => {
+      const exists = db.prepare('SELECT 1 FROM cards WHERE title = ?');
+      let title = 'New card';
+      for (let suffix = 2; exists.get(title); suffix++) title = 'New card ' + suffix;
+      return insertCard({ type: 'Plan', title, text: '' });
+    });
+  }
+
+  function renameCard(id, title) {
+    transaction(() => {
+      const updated = validateCard({ ...getCard(id, true), title });
+      checkTitle(updated.title, id);
+      db.prepare('UPDATE cards SET title = ? WHERE id = ?').run(updated.title, id);
+    });
+  }
+
   function insertEdge({ superior, subordinate, label }) {
     db.prepare('INSERT INTO relations VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(superior, subordinate, label);
   }
@@ -345,7 +362,7 @@ export function openStore(filename) {
   }
 
   return {
-    snapshot, saveCard, importCards, moveCard, selectCard, setArchived,
+    snapshot, createBlankCard, renameCard, saveCard, importCards, moveCard, selectCard, setArchived,
     addImage, getImage, removeImage, receiptMarkdown, exportSelected, close: () => db.close(),
   };
 }

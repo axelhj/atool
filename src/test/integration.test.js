@@ -52,7 +52,7 @@ test('serves app assets, imports examples and records a mixed batch receipt', as
   const { request, raw, restart } = await fixture(t);
   for (const [path, content] of [
     ['/', '5-column by 6-row card board'], ['/graph', '<svg id="graph"'], ['/vendor/svg-graph.js', 'layoutGraph'],
-    ['/styles.css', 'grid-template-rows: repeat(var(--board-rows), var(--cell-height))'],
+    ['/styles.css', 'grid-template-rows: repeat(var(--board-rows), minmax(var(--cell-height), auto))'],
     ['/board.js', 'renderBoard'], ['/graph.js', 'mountViewport'],
   ]) {
     const response = await raw(path);
@@ -94,6 +94,23 @@ test('links the Help page and shows a valid annotated Markdown example in the re
   assert.equal(help.status, 200);
   const guide = [...(await help.text()).matchAll(/<p>(.*?)<\/p>/g)].map(match => match[1]).join(' ');
   assert.equal(guide.trim().split(/\s+/).length, 150);
+});
+
+test('quick-add assigns unique staged titles and inline rename persists without changing card content', async t => {
+  const { request, restart } = await fixture(t);
+  const create = () => request('cards/quick-add', { method: 'POST', body: {}, expected: 201 });
+  await Promise.all([create(), create()]);
+  const { cards } = await request('state');
+  assert.deepEqual(cards.map(({ title, type, text, cell }) => ({ title, type, text, cell })), [
+    { title: 'New card', type: 'Plan', text: '', cell: null },
+    { title: 'New card 2', type: 'Plan', text: '', cell: null },
+  ]);
+  const path = 'cards/' + cards[0].id + '/title';
+  await request(path, { method: 'PATCH', body: { title: 'New card 2' }, expected: 409 });
+  await request(path, { method: 'PATCH', body: { title: '' }, expected: 400 });
+  await request(path, { method: 'PATCH', body: { title: 'Release checklist' } });
+  await restart();
+  assert.deepEqual((await request('state')).cards[0], { ...cards[0], title: 'Release checklist' });
 });
 
 test('persists editing, selection, movement, relationships and images and exports matching files', async t => {

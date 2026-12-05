@@ -4,6 +4,7 @@ import { searchCards } from './search.js';
 const byId = id => document.getElementById(id);
 const board = byId('board');
 const boardLayout = byId('board-layout');
+const staging = byId('staging');
 const stagingCards = byId('staging-cards');
 const actions = byId('actions');
 const openActions = byId('open-actions');
@@ -26,6 +27,7 @@ let editingId = null;
 let draftRelations = [];
 let pickedRelation = null;
 let draggedCard = null;
+const expandedCards = new Set();
 let actionQueue = Promise.resolve();
 
 boardLayout.style.setProperty('--board-columns', COLUMNS);
@@ -94,6 +96,10 @@ function createCard(card) {
 
   const heading = button(card.title, () => openEditor(card));
   heading.className = 'card-title';
+  const rename = button('✎', () => editTitle(card, node, heading, rename));
+  rename.className = 'card-rename';
+  rename.title = 'Rename card';
+  rename.setAttribute('aria-label', 'Rename ' + card.title);
   const selection = element('input');
   selection.type = 'checkbox';
   selection.checked = Boolean(card.selected);
@@ -109,10 +115,110 @@ function createCard(card) {
     });
   });
   const titleRow = element('div', undefined, 'card-heading');
-  titleRow.append(heading, selection);
+  titleRow.append(heading, rename, selection);
   node.append(element('p', card.type, 'card-type'), titleRow);
-  if (card.text.trim()) node.append(element('p', card.text.trim().slice(0, 120), 'card-preview'));
+  if (card.text.trim()) appendCardText(node, card);
+  node.addEventListener('click', event => {
+    if (!event.target.closest('button, input')) openEditor(card);
+  });
   return node;
+}
+
+function appendCardText(node, card) {
+  const text = card.text.trim().replace(/\s+/g, ' ');
+  const preview = element('p', text.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''), 'card-preview');
+  if (text.length > 120) preview.dataset.truncated = 'true';
+  const more = button('more', () => toggle(true));
+  more.className = 'card-more';
+  more.setAttribute('aria-expanded', 'false');
+  more.hidden = true;
+  const expanded = button('', () => toggle(false));
+  expanded.className = 'card-expanded-text';
+  expanded.title = 'Collapse text';
+  expanded.setAttribute('aria-expanded', 'true');
+
+  function show(open) {
+    preview.hidden = open;
+    expanded.hidden = !open;
+    expanded.textContent = open ? card.text : '';
+  }
+
+  function toggle(open) {
+    if (open) expandedCards.add(card.id);
+    else expandedCards.delete(card.id);
+    show(open);
+    if (!open) fitPreview(preview);
+    (open ? expanded : more).focus({ preventScroll: true });
+  }
+
+  show(expandedCards.has(card.id));
+  preview.append(more);
+  node.append(preview, expanded);
+}
+
+function fitPreview(preview) {
+  if (preview.dataset.fitted) return;
+  preview.dataset.fitted = 'true';
+  if (!preview.dataset.truncated && preview.scrollHeight <= preview.clientHeight) return;
+  const textNode = preview.firstChild;
+  const text = Array.from(textNode.data);
+  preview.lastElementChild.hidden = false;
+
+  function setPrefix(length) {
+    textNode.data = text.slice(0, length).join('').trimEnd() + '\u00a0';
+    return preview.scrollHeight <= preview.clientHeight;
+  }
+
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (setPrefix(middle)) low = middle;
+    else high = middle - 1;
+  }
+  const wordBoundary = text.lastIndexOf(' ', low - 1);
+  const splitWord = text[low] !== ' ' && text[low - 1] !== ' ' &&
+    (low < text.length || preview.dataset.truncated);
+  setPrefix(splitWord && wordBoundary > 0 ? wordBoundary : low);
+}
+
+function editTitle(card, node, heading, rename) {
+  const input = element('input', undefined, 'card-title-input');
+  input.type = 'text';
+  input.maxLength = 160;
+  input.value = card.title;
+  input.setAttribute('aria-label', 'Card title');
+  heading.replaceWith(input);
+  rename.hidden = true;
+  node.draggable = false;
+  let finished = false;
+
+  function finish(save) {
+    if (finished) return;
+    finished = true;
+    const title = input.value.trim();
+    input.replaceWith(heading);
+    rename.hidden = false;
+    node.draggable = true;
+    if (!save || title === card.title) return;
+    run(async () => {
+      await api('cards/' + card.id + '/title', 'PATCH', { title });
+      if (editor.open && editingId === card.id && cardTitle.value === card.title) cardTitle.value = title;
+      await refresh();
+      report(status, 'Renamed to ' + title + '.');
+    });
+  }
+
+  input.addEventListener('blur', () => finish(true), { once: true });
+  input.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    finish(event.key === 'Enter');
+    heading.focus();
+  });
+  input.focus();
+  input.select();
 }
 
 function renderBoard() {
@@ -124,6 +230,7 @@ function renderBoard() {
     destination.push(createCard(card));
   }
   stagingCards.replaceChildren(...staged);
+  staging.hidden = staged.length === 0;
   board.replaceChildren(...cells.map((cards, index) => {
     const cell = element('div', undefined, 'cell');
     cell.dataset.cell = index;
@@ -131,6 +238,7 @@ function renderBoard() {
     cell.append(...cards);
     return cell;
   }));
+  for (const preview of boardLayout.querySelectorAll('.card-preview:not([hidden])')) fitPreview(preview);
   const count = active.filter(card => card.selected).length;
   byId('export').disabled = count === 0;
   byId('export').textContent = count ? 'Export selected (' + count + ')' : 'Export selected';
@@ -261,14 +369,11 @@ byId('export').addEventListener('click', () => {
 for (const type of CARD_TYPES) cardType.add(new Option(type, type));
 
 function openEditor(card) {
-  editingId = card?.id ?? null;
+  editingId = card.id;
   cardForm.reset();
-  cardType.value = card?.type ?? CARD_TYPES[0];
-  cardTitle.value = card?.title ?? '';
-  cardText.value = card?.text ?? '';
-  byId('editor-heading').textContent = card ? 'Edit card' : 'New card';
-  byId('archive-card').hidden = !card;
-  byId('image-zone').hidden = !card;
+  cardType.value = card.type;
+  cardTitle.value = card.title;
+  cardText.value = card.text;
   report(editorStatus, '');
   pickedRelation = null;
   draftRelations = state.relations.filter(edge => edge.superior === editingId || edge.subordinate === editingId)
@@ -280,12 +385,18 @@ function openEditor(card) {
   renderImages();
   if (!editor.open) editor.show();
   document.body.classList.add('editor-open');
-  cardTitle.focus();
+  cardTitle.focus({ preventScroll: true });
 }
 
 byId('new-card').addEventListener('click', () => {
   setActions(false);
-  openEditor();
+  run(async () => {
+    const { id } = await api('cards/quick-add', 'POST', {});
+    await refresh();
+    const heading = stagingCards.querySelector('[data-card-id="' + id + '"] .card-title');
+    heading?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    heading?.focus({ preventScroll: true });
+  });
 });
 byId('close-editor').addEventListener('click', () => editor.close());
 editor.addEventListener('close', () => document.body.classList.remove('editor-open'));
@@ -449,7 +560,7 @@ cardForm.addEventListener('submit', event => {
   const id = editingId;
   const data = { type: cardType.value, title: cardTitle.value, text: cardText.value, relations: [...draftRelations] };
   run(async () => {
-    await api(id ? 'cards/' + id : 'cards', id ? 'PATCH' : 'POST', data);
+    await api('cards/' + id, 'PATCH', data);
     if (editor.open && editingId === id) editor.close();
     await refresh();
     report(status, 'Saved ' + data.title + '.');
