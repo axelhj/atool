@@ -350,6 +350,7 @@ dialog::backdrop { background: rgb(0 0 0 / 24%); }
 }
 .dialog-header, .dialog-actions, .form-row { display: flex; gap: .65rem; }
 .dialog-header { justify-content: space-between; align-items: center; margin-bottom: .75rem; }
+#editor-heading { margin-right: auto; }
 .dialog-actions { justify-content: end; margin-top: .75rem; }
 .form-row { flex-wrap: wrap; }
 .grow { flex: 1 1 9rem; }

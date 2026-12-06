@@ -15,6 +15,7 @@ const openActions = byId('open-actions');
 const receiptPanel = byId('receipt');
 const status = byId('status');
 const editor = byId('editor');
+const closeEditor = byId('close-editor');
 const editorStatus = byId('editor-status');
 const archive = byId('archive');
 const cardViewer = byId('card-viewer');
@@ -37,6 +38,7 @@ let cardsById = new Map();
 let renderedCards = new Map();
 const hiddenCardTypes = new Set();
 let editingId = null;
+let savedEditorContent;
 let draftRelations = [];
 let pickedRelation = null;
 let draggedCard = null;
@@ -137,7 +139,8 @@ function createCard(card, relations, images) {
   });
   node.addEventListener('dblclick', event => {
     if (event.target.closest('.card-preview, .card-expanded-text, a, button, input')) return;
-    openCardViewer(card, relations, images);
+    if (card.text.trim()) openCardViewer(card, relations, images);
+    else openEditor(card, relations);
   });
 
   const heading = element('div', undefined, 'card-heading');
@@ -332,7 +335,7 @@ function renderBoard() {
       const preview = node.querySelector('.card-preview');
       if (preview) previewObserver.observe(preview);
     }
-    nextRendered.set(card.id, { card, node, relationKey, imageKey });
+    nextRendered.set(card.id, { card, node, relations, relationKey, imageKey });
     const destination = card.cell === null ? staged : cells[card.cell];
     destination.push(node);
   }
@@ -773,12 +776,13 @@ byId('close-actions').addEventListener('click', () => setActions(false, true));
 byId('close-receipt').addEventListener('click', () => { receiptPanel.hidden = true; });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || event.defaultPrevented || archive.open || cardViewer.open || imageViewer.open ||
-      cardFilter.matches(':popover-open')) return;
+      cardFilter.matches(':popover-open') || cardMenu.matches(':popover-open')) return;
   const inEditor = editor.contains(event.target);
   if (!inEditor && !actions.hidden) setActions(false, true);
   else if (!inEditor && !receiptPanel.hidden) receiptPanel.hidden = true;
-  else if (editor.open) editor.close();
-  else return;
+  else if (editor.open) {
+    if (!closeEditor.disabled) editor.close();
+  } else return;
   event.preventDefault();
 });
 
@@ -824,6 +828,24 @@ for (const type of CARD_TYPES) {
 }
 
 function openEditor(card, relations) {
+  if (editor.open && closeEditor.disabled) return;
+  loadEditor(card, relations);
+}
+
+function editorContent() {
+  return { type: cardType.value, title: cardTitle.value, text: cardText.value, relations: [...draftRelations] };
+}
+
+function editorContentKey({ type, title, text, relations }) {
+  return JSON.stringify([type, title, text, relations.map(({ targetId, direction, label }) =>
+    JSON.stringify([targetId, direction, label])).sort()]);
+}
+
+function updateEditorClose() {
+  closeEditor.disabled = editorContentKey(editorContent()) !== editorContentKey(savedEditorContent);
+}
+
+function loadEditor(card, relations) {
   editingId = card.id;
   cardForm.reset();
   cardType.value = card.type;
@@ -832,6 +854,7 @@ function openEditor(card, relations) {
   report(editorStatus, '');
   pickedRelation = null;
   draftRelations = [...relations];
+  savedEditorContent = editorContent();
   renderRelations();
   renderSearch();
   renderImages();
@@ -850,8 +873,25 @@ byId('new-card').addEventListener('click', () => {
     edit?.focus({ preventScroll: true });
   });
 });
-byId('close-editor').addEventListener('click', () => editor.close());
+closeEditor.addEventListener('click', () => editor.close());
+editor.addEventListener('cancel', event => {
+  if (closeEditor.disabled) event.preventDefault();
+});
 editor.addEventListener('close', () => document.body.classList.remove('editor-open'));
+for (const field of [cardType, cardTitle, cardText]) field.addEventListener('input', updateEditorClose);
+
+byId('undo-editor').addEventListener('click', () => {
+  const id = editingId;
+  const savedContent = savedEditorContent;
+  const draftKey = editorContentKey(editorContent());
+  run(async () => {
+    await refresh();
+    if (!editor.open || savedEditorContent !== savedContent || editorContentKey(editorContent()) !== draftKey) return;
+    const saved = renderedCards.get(id);
+    if (!saved) throw new Error('The card is no longer available.');
+    loadEditor(saved.card, saved.relations);
+  }, editorStatus);
+});
 
 function relationArrow(direction) {
   const superior = direction === 'superior';
@@ -869,6 +909,7 @@ function relationDetails(relation, card, title = card?.title ?? 'Missing card') 
 }
 
 function renderRelations() {
+  updateEditorClose();
   byId('relations').replaceChildren(...draftRelations.map((relation, index) => {
     const item = element('li');
     item.append(
@@ -1092,11 +1133,21 @@ byId('image-files').addEventListener('change', event => {
 cardForm.addEventListener('submit', event => {
   event.preventDefault();
   const id = editingId;
-  const data = { type: cardType.value, title: cardTitle.value, text: cardText.value, relations: [...draftRelations] };
+  const data = editorContent();
+  const savedContent = savedEditorContent;
   run(async () => {
     await api('cards/' + id, 'PATCH', data);
-    if (editor.open && editingId === id) editor.close();
     await refresh();
+    if (editor.open && savedEditorContent === savedContent) {
+      if (editorContentKey(editorContent()) === editorContentKey(data)) editor.close();
+      else {
+        const saved = renderedCards.get(id);
+        if (saved) {
+          savedEditorContent = { ...saved.card, relations: saved.relations };
+          updateEditorClose();
+        }
+      }
+    }
     report(status, 'Saved ' + data.title + '.');
   }, editorStatus);
 });
