@@ -537,7 +537,11 @@ cardMenu.setAttribute('aria-label', 'Card actions');
 let menuCardId;
 const moveItem = button('Move item to box', () => moveToBox(menuCardId));
 const moveSelectedItems = button('Move all selected items to box', () => moveToBox());
-cardMenu.append(moveItem, moveSelectedItems);
+const archiveSelectedItems = button('Archive selected', () => {
+  cardMenu.hidePopover();
+  archiveSelected();
+});
+cardMenu.append(moveItem, moveSelectedItems, archiveSelectedItems);
 document.body.append(cardMenu);
 
 boardLayout.addEventListener('contextmenu', event => {
@@ -545,7 +549,9 @@ boardLayout.addEventListener('contextmenu', event => {
   if (!card) return;
   event.preventDefault();
   menuCardId = Number(card.dataset.cardId);
-  moveSelectedItems.disabled = !state.cards.some(card => card.selected);
+  const hasSelection = state.cards.some(card => card.selected);
+  moveSelectedItems.disabled = !hasSelection;
+  archiveSelectedItems.disabled = !hasSelection;
   cardMenu.showPopover();
   const { width, height } = cardMenu.getBoundingClientRect();
   cardMenu.style.left = Math.max(0, Math.min(event.clientX, document.documentElement.clientWidth - width)) + 'px';
@@ -1095,11 +1101,15 @@ cardForm.addEventListener('submit', event => {
   }, editorStatus);
 });
 
-byId('archive-checked').addEventListener('click', () => run(async () => {
-  const { count } = await api('archive-checked', 'POST');
-  await refresh();
-  if (count) report(status, count === 1 ? 'Card moved to the archive.' : count + ' cards moved to the archive.');
-}));
+function archiveSelected() {
+  return run(async () => {
+    const { count } = await api('archive-checked', 'POST');
+    await refresh();
+    if (count) report(status, count === 1 ? 'Card moved to the archive.' : count + ' cards moved to the archive.');
+  });
+}
+
+byId('archive-checked').addEventListener('click', archiveSelected);
 
 byId('archive-card').addEventListener('click', () => {
   const id = editingId;
