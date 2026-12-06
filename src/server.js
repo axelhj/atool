@@ -114,6 +114,14 @@ export function createApp({
         await readJson(request);
         return json({ id: store.createBlankCard() }, 201);
       }
+      if (method === 'POST' && path === '/api/cards/selection') {
+        const { ids, mode } = await readJson(request);
+        store.selectCards(ids, mode);
+        return json({ ok: true });
+      }
+      if (method === 'POST' && path === '/api/cards/move-selected') {
+        return json({ count: store.moveSelected((await readJson(request)).cell) });
+      }
       if (method === 'POST' && path === '/api/import') {
         return json(store.importCards((await readJson(request)).files, imageDirectory));
       }

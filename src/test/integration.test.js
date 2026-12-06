@@ -276,6 +276,31 @@ test('archives checked cards in the grid and Staging and compacts affected cells
   assert.deepEqual(await post('archive-checked'), { count: 0 });
 });
 
+test('applies batch selection and moves selected cards from staging and other boxes together', async t => {
+  const { request, restart } = await fixture(t);
+  const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
+  const [staged, source, remaining, destination] = await Promise.all(
+    Array.from({ length: 4 }, () => post('cards/quick-add', {}, 201).then(({ id }) => id)),
+  );
+  await post('cards/' + source + '/move', { cell: 0 });
+  await post('cards/' + remaining + '/move', { cell: 0 });
+  await post('cards/' + destination + '/move', { cell: 29 });
+  await post('cards/selection', { ids: [source, remaining], mode: 'replace' });
+  await post('cards/selection', { ids: [remaining], mode: 'remove' });
+  await post('cards/selection', { ids: [staged, destination], mode: 'add' });
+  await post('cards/selection', { ids: [999], mode: 'replace' }, 404);
+  await post('cards/move-selected', { cell: 30 }, 400);
+  assert.deepEqual(await post('cards/move-selected', { cell: 29 }), { count: 2 });
+  await restart();
+  const { cards } = await request('state');
+  assert.deepEqual(cards.map(({ id, cell, position, selected }) => [id, cell, position, selected]), [
+    [remaining, 0, 0, 0],
+    [destination, 29, 0, 1],
+    [staged, 29, 1, 1],
+    [source, 29, 2, 1],
+  ]);
+});
+
 test('persists staging order across reloads, moves, and archival', async t => {
   const { request, restart } = await fixture(t);
   const post = (path, body, expected) => request(path, { method: 'POST', body, expected });

@@ -417,6 +417,167 @@ function setDropTarget(target, card = null, side) {
   }
 }
 
+const selectionRectangle = element('div', undefined, 'selection-rectangle');
+selectionRectangle.hidden = true;
+selectionRectangle.setAttribute('aria-hidden', 'true');
+document.body.append(selectionRectangle);
+let marquee;
+
+function boardOrigin() {
+  const bounds = boardLayout.getBoundingClientRect();
+  return { x: bounds.left - boardLayout.scrollLeft, y: bounds.top - boardLayout.scrollTop };
+}
+
+function previewSelection(node, selected) {
+  node.classList.toggle('selected', selected);
+  node.querySelector('.card-selection').checked = selected;
+}
+
+boardLayout.addEventListener('pointerdown', event => {
+  if (!event.isPrimary || event.button !== 0 || marquee ||
+      !event.target.closest('.cell, #staging, #board') ||
+      event.target.closest('.card, button, a, input')) return;
+  const origin = boardOrigin();
+  marquee = {
+    pointerId: event.pointerId,
+    startX: event.clientX - origin.x,
+    startY: event.clientY - origin.y,
+    x: event.clientX,
+    y: event.clientY,
+    mode: event.shiftKey ? null : 'replace',
+    ids: [],
+  };
+  boardLayout.setPointerCapture(event.pointerId);
+  event.preventDefault();
+});
+
+function updateMarquee() {
+  if (!marquee) return;
+  const origin = boardOrigin();
+  const startX = marquee.startX + origin.x;
+  const startY = marquee.startY + origin.y;
+  const dx = marquee.x - startX;
+  const dy = marquee.y - startY;
+  if (selectionRectangle.hidden && Math.hypot(dx, dy) < 4) return;
+  const left = Math.min(startX, marquee.x);
+  const top = Math.min(startY, marquee.y);
+  const width = Math.max(1, Math.abs(dx));
+  const height = Math.max(1, Math.abs(dy));
+  Object.assign(selectionRectangle.style, {
+    left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px',
+  });
+  selectionRectangle.hidden = false;
+
+  const hits = new Set();
+  let first;
+  let firstEntry = Infinity;
+  for (const { card, node } of renderedCards.values()) {
+    if (node.hidden) continue;
+    const bounds = node.getBoundingClientRect();
+    if (bounds.left >= left + width || bounds.right <= left ||
+        bounds.top >= top + height || bounds.bottom <= top) continue;
+    hits.add(card.id);
+    if (marquee.mode === null) {
+      // When one pointer event crosses several cards, find which the growing rectangle reached first.
+      const entry = Math.max(
+        dx ? (dx > 0 ? bounds.left - startX : startX - bounds.right) / Math.abs(dx) : 0,
+        dy ? (dy > 0 ? bounds.top - startY : startY - bounds.bottom) / Math.abs(dy) : 0,
+      );
+      if (entry < firstEntry) {
+        first = card;
+        firstEntry = entry;
+      }
+    }
+  }
+  if (first) marquee.mode = first.selected ? 'remove' : 'add';
+  marquee.ids = [...hits];
+  for (const { card, node } of renderedCards.values()) {
+    const selected = hits.has(card.id) ? marquee.mode !== 'remove' :
+      marquee.mode !== 'replace' && Boolean(card.selected);
+    previewSelection(node, selected);
+  }
+}
+
+function trackMarquee(event) {
+  if (event.pointerId !== marquee?.pointerId) return;
+  marquee.x = event.clientX;
+  marquee.y = event.clientY;
+  updateMarquee();
+}
+
+function finishMarquee(event) {
+  if (event.pointerId !== marquee?.pointerId) return;
+  const { ids, mode } = marquee;
+  const save = event.type === 'pointerup' && !selectionRectangle.hidden &&
+    (mode === 'replace' || ids.length > 0);
+  marquee = null;
+  selectionRectangle.hidden = true;
+  for (const { card, node } of renderedCards.values()) previewSelection(node, Boolean(card.selected));
+  if (save) run(async () => {
+    try {
+      await api('cards/selection', 'POST', { ids, mode });
+    } finally {
+      await refresh();
+    }
+  });
+}
+
+boardLayout.addEventListener('pointermove', trackMarquee);
+boardLayout.addEventListener('pointerup', event => {
+  trackMarquee(event);
+  finishMarquee(event);
+});
+boardLayout.addEventListener('pointercancel', finishMarquee);
+boardLayout.addEventListener('lostpointercapture', finishMarquee);
+window.addEventListener('scroll', updateMarquee, true);
+
+const cardMenu = element('div', undefined, 'card-context-menu');
+cardMenu.popover = 'auto';
+cardMenu.setAttribute('aria-label', 'Card actions');
+let menuCardId;
+const moveItem = button('Move item to box', () => moveToBox(menuCardId));
+const moveSelectedItems = button('Move all selected items to box', () => moveToBox());
+cardMenu.append(moveItem, moveSelectedItems);
+document.body.append(cardMenu);
+
+boardLayout.addEventListener('contextmenu', event => {
+  const card = event.target.closest('.card');
+  if (!card) return;
+  event.preventDefault();
+  menuCardId = Number(card.dataset.cardId);
+  moveSelectedItems.disabled = !state.cards.some(card => card.selected);
+  cardMenu.showPopover();
+  const { width, height } = cardMenu.getBoundingClientRect();
+  cardMenu.style.left = Math.max(0, Math.min(event.clientX, document.documentElement.clientWidth - width)) + 'px';
+  cardMenu.style.top = Math.max(0, Math.min(event.clientY, document.documentElement.clientHeight - height)) + 'px';
+  moveItem.focus({ preventScroll: true });
+});
+
+function moveToBox(id) {
+  cardMenu.hidePopover();
+  const limit = COLUMNS * ROWS;
+  const answer = window.prompt('Enter a box number from 1 to ' + limit + ' (left to right, top to bottom).');
+  if (answer === null) return;
+  const number = Number(answer);
+  if (!/^\d+$/.test(answer.trim()) || number < 1 || number > limit) {
+    report(status, 'Enter a whole box number from 1 to ' + limit + '.', true);
+    return;
+  }
+  const cell = number - 1;
+  run(async () => {
+    if (id === undefined) {
+      const { count } = await api('cards/move-selected', 'POST', { cell });
+      await refresh();
+      report(status, count ? 'Selected cards moved to box ' + number + '.' :
+        'The selected cards are already in box ' + number + '.');
+      return;
+    }
+    const move = await api('cards/' + id + '/move', 'POST', { cell });
+    if (!keepBoardScroll(() => applyCardMove(id, move))) await refresh();
+    report(status, 'Card moved to box ' + number + '.');
+  });
+}
+
 function applyCardMove(id, { from, cells }) {
   if (!cells || cardsById.get(id)?.cell !== from) return false;
   const changes = cells.map(({ cell, ids }) => ({

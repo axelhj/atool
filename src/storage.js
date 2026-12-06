@@ -314,9 +314,40 @@ export function openStore(filename) {
 
   function selectCard(id, selected) {
     if (typeof selected !== 'boolean') throw new InputError('Selection must be true or false.');
+    selectCards([id], selected ? 'add' : 'remove');
+  }
+
+  function selectCards(ids, mode) {
+    if (!Array.isArray(ids) || !ids.every(id => Number.isSafeInteger(id) && id > 0) ||
+        !['replace', 'add', 'remove'].includes(mode)) throw new InputError('Invalid card selection.');
     transaction(() => {
-      getCard(id, true);
-      db.prepare('UPDATE cards SET selected = ? WHERE id = ?').run(Number(selected), id);
+      if (mode === 'replace') db.exec('UPDATE cards SET selected = 0 WHERE selected = 1');
+      const update = db.prepare('UPDATE cards SET selected = ? WHERE id = ?');
+      for (const id of new Set(ids)) {
+        getCard(id, true);
+        update.run(Number(mode !== 'remove'), id);
+      }
+    });
+  }
+
+  function moveSelected(cell) {
+    if (!Number.isInteger(cell) || cell < 0 || cell >= CELL_COUNT) throw new InputError('Invalid board cell.');
+    return transaction(() => {
+      const cards = db.prepare(`SELECT cards.id, cards.cell FROM cards
+        LEFT JOIN staging_order ON staging_order.card_id = cards.id
+        WHERE cards.selected = 1 AND cards.cell IS NOT ?
+        ORDER BY cards.cell, cards.position, staging_order.position IS NULL, staging_order.position, cards.id`
+      ).all(cell);
+      if (!cards.length) return 0;
+      place(cell, [...cellIds(cell), ...cards.map(card => card.id)]);
+      const removeStagingOrder = db.prepare('DELETE FROM staging_order WHERE card_id = ?');
+      for (const card of cards) {
+        if (card.cell === null) removeStagingOrder.run(card.id);
+      }
+      const sources = new Set(cards.map(card => card.cell));
+      sources.delete(null);
+      for (const source of sources) place(source, cellIds(source));
+      return cards.length;
     });
   }
 
@@ -442,7 +473,8 @@ export function openStore(filename) {
   }
 
   return {
-    snapshot, createBlankCard, renameCard, saveCard, importCards, moveCard, selectCard, setArchived, archiveChecked,
+    snapshot, createBlankCard, renameCard, saveCard, importCards, moveCard, moveSelected, selectCard, selectCards,
+    setArchived, archiveChecked,
     addImage, getImage, backfillLinkedImage, removeImage, receiptMarkdown, exportSelected, close: () => db.close(),
   };
 }
