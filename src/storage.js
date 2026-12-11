@@ -97,7 +97,18 @@ export function openStore(filename) {
       bytes BLOB NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS chunks (id INTEGER PRIMARY KEY AUTOINCREMENT) STRICT;
+    CREATE TABLE IF NOT EXISTS chunk_cards (
+      chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+      card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL CHECK (position >= 0),
+      selected INTEGER NOT NULL DEFAULT 0 CHECK (selected IN (0, 1)),
+      PRIMARY KEY (chunk_id, card_id)
+    ) STRICT;
   `);
+  if (!db.prepare('PRAGMA table_info(chunk_cards)').all().some(column => column.name === 'selected')) {
+    db.exec('ALTER TABLE chunk_cards ADD COLUMN selected INTEGER NOT NULL DEFAULT 0 CHECK (selected IN (0, 1))');
+  }
 
   function transaction(work) {
     db.exec('BEGIN IMMEDIATE');
@@ -124,8 +135,40 @@ export function openStore(filename) {
           staging_order.position, cards.id`).all(),
       relations: db.prepare('SELECT * FROM relations ORDER BY superior, subordinate, label').all(),
       images: db.prepare('SELECT id, card_id, name FROM images ORDER BY id').all(),
+      chunks: db.prepare('SELECT id FROM chunks ORDER BY id').all().map(chunk => ({
+        ...chunk, cardIds: db.prepare('SELECT card_id FROM chunk_cards WHERE chunk_id = ? ORDER BY position, card_id')
+          .all(chunk.id).map(row => row.card_id),
+        selectedCardIds: db.prepare('SELECT card_id FROM chunk_cards WHERE chunk_id = ? AND selected = 1 ORDER BY position, card_id')
+          .all(chunk.id).map(row => row.card_id),
+      })),
       receipt: JSON.parse(db.prepare("SELECT value FROM metadata WHERE key = 'receipt'").get()?.value ?? 'null'),
     };
+  }
+
+  function addToChunk(chunkId, ids) {
+    if (chunkId !== null && (!Number.isSafeInteger(chunkId) || chunkId < 1)) throw new InputError('Invalid chunk number.');
+    if (ids === undefined) {
+      const selected = new Set(selectedCardIds());
+      ids = snapshot().cards.filter(card => selected.has(card.id)).map(card => card.id);
+    }
+    if (!Array.isArray(ids) || !ids.length || !ids.every(id => Number.isSafeInteger(id) && id > 0)) {
+      throw new InputError('Select at least one active card.');
+    }
+    return transaction(() => {
+      for (const id of ids) getCard(id, true);
+      if (chunkId === null) chunkId = Number(db.prepare('INSERT INTO chunks DEFAULT VALUES').run().lastInsertRowid);
+      else if (!db.prepare('SELECT 1 FROM chunks WHERE id = ?').get(chunkId)) throw new InputError('Chunk not found.', 404);
+      let position = db.prepare('SELECT coalesce(max(position), -1) + 1 AS next FROM chunk_cards WHERE chunk_id = ?').get(chunkId).next;
+      const insert = db.prepare('INSERT OR IGNORE INTO chunk_cards (chunk_id, card_id, position) VALUES (?, ?, ?)');
+      let count = 0;
+      for (const id of new Set(ids)) count += Number(insert.run(chunkId, id, position++).changes);
+      return { id: chunkId, count };
+    });
+  }
+
+  function selectedCardIds() {
+    return db.prepare(`SELECT id FROM cards WHERE archived = 0 AND
+      (selected = 1 OR id IN (SELECT card_id FROM chunk_cards WHERE selected = 1)) ORDER BY id`).all().map(row => row.id);
   }
 
   function checkTitle(title, id = 0) {
@@ -317,10 +360,24 @@ export function openStore(filename) {
     selectCards([id], selected ? 'add' : 'remove');
   }
 
-  function selectCards(ids, mode) {
+  function selectCards(ids, mode, chunkId = null) {
     if (!Array.isArray(ids) || !ids.every(id => Number.isSafeInteger(id) && id > 0) ||
         !['replace', 'add', 'remove'].includes(mode)) throw new InputError('Invalid card selection.');
     transaction(() => {
+      if (chunkId !== null) {
+        if (!Number.isSafeInteger(chunkId) || chunkId < 1) throw new InputError('Invalid chunk number.');
+        if (!db.prepare('SELECT 1 FROM chunks WHERE id = ?').get(chunkId)) throw new InputError('Chunk not found.', 404);
+        for (const id of new Set(ids)) {
+          getCard(id, true);
+          if (!db.prepare('SELECT 1 FROM chunk_cards WHERE chunk_id = ? AND card_id = ?').get(chunkId, id)) {
+            throw new InputError('Card not found in chunk.', 404);
+          }
+        }
+        if (mode === 'replace') db.prepare('UPDATE chunk_cards SET selected = 0 WHERE chunk_id = ?').run(chunkId);
+        const update = db.prepare('UPDATE chunk_cards SET selected = ? WHERE chunk_id = ? AND card_id = ?');
+        for (const id of new Set(ids)) update.run(Number(mode !== 'remove'), chunkId, id);
+        return;
+      }
       if (mode === 'replace') db.exec('UPDATE cards SET selected = 0 WHERE selected = 1');
       const update = db.prepare('UPDATE cards SET selected = ? WHERE id = ?');
       for (const id of new Set(ids)) {
@@ -335,7 +392,7 @@ export function openStore(filename) {
     return transaction(() => {
       const cards = db.prepare(`SELECT cards.id, cards.cell FROM cards
         LEFT JOIN staging_order ON staging_order.card_id = cards.id
-        WHERE cards.selected = 1 AND cards.cell IS NOT ?
+        WHERE cards.archived = 0 AND (cards.selected = 1 OR cards.id IN (SELECT card_id FROM chunk_cards WHERE selected = 1)) AND cards.cell IS NOT ?
         ORDER BY cards.cell, cards.position, staging_order.position IS NULL, staging_order.position, cards.id`
       ).all(cell);
       if (!cards.length) return 0;
@@ -352,13 +409,15 @@ export function openStore(filename) {
   }
 
   function archiveCard(id) {
+    db.prepare('UPDATE chunk_cards SET selected = 0 WHERE card_id = ?').run(id);
     db.prepare('DELETE FROM staging_order WHERE card_id = ?').run(id);
     db.prepare('UPDATE cards SET archived = 1, selected = 0, cell = NULL, position = NULL WHERE id = ?').run(id);
   }
 
   function archiveChecked() {
     return transaction(() => {
-      const cards = db.prepare('SELECT id, cell FROM cards WHERE archived = 0 AND selected = 1').all();
+      const selected = new Set(selectedCardIds());
+      const cards = snapshot().cards.filter(card => selected.has(card.id));
       for (const { id } of cards) archiveCard(id);
       const cells = new Set(cards.map(card => card.cell));
       cells.delete(null);
@@ -426,16 +485,25 @@ export function openStore(filename) {
 
   function exportSelected(root) {
     const { cards, relations, images } = snapshot();
-    const selected = cards.filter(card => card.selected);
+    const selectedIds = new Set(selectedCardIds());
+    const selected = cards.filter(card => selectedIds.has(card.id));
     if (!selected.length) throw new InputError('Select at least one card to export.');
     const titles = new Map(cards.map(card => [card.id, card.title]));
     mkdirSync(root, { recursive: true });
     const date = new Date().toISOString().slice(0, 10);
     const folder = mkdtempSync(join(root, 'cards-' + date + '-'));
     const index = ['# Exported cards', ''];
+    const filenames = new Set(['index.md']);
+    const uniqueFilename = (title, extension) => {
+      const base = slug(title) || 'card';
+      let name = base + extension;
+      for (let suffix = 2; filenames.has(name); suffix++) name = base + '-' + suffix + extension;
+      filenames.add(name);
+      return name;
+    };
     try {
       for (const card of selected) {
-        const filename = 'card-' + card.id + '-' + (slug(card.title) || 'card') + '.md';
+        const filename = uniqueFilename(card.title, '.md');
         const links = relations.filter(edge => edge.superior === card.id || edge.subordinate === card.id).map(edge => {
           const otherIsSubordinate = edge.superior === card.id;
           return {
@@ -445,13 +513,15 @@ export function openStore(filename) {
           };
         });
         const imagePaths = new Map();
+        const attachments = [];
         index.push('- [' + escapeMarkdown(card.title) + '](' + filename + ')');
         for (const image of images.filter(item => item.card_id === card.id)) {
-          const asset = 'image-' + image.id + '-' + (slug(image.name.slice(0, -4)) || 'attachment') + '.png';
+          const asset = uniqueFilename(card.title, '.png');
           writeFileSync(join(folder, asset), getImage(image.id).bytes);
           const path = './' + asset;
           if (!imagePaths.has(image.name)) imagePaths.set(image.name, []);
           imagePaths.get(image.name).push(path);
+          attachments.push({ path, name: image.name });
           index.push('  - [' + escapeMarkdown(image.name) + '](' + path + ')');
         }
         const destinations = new Map();
@@ -459,7 +529,13 @@ export function openStore(filename) {
           const assets = imagePaths.get(posix.basename(path).trim());
           if (assets?.length) destinations.set(path, assets.length > 1 ? assets.shift() : assets[0]);
         }
-        const text = rewritePngLinks(card.text, path => destinations.get(path));
+        let text = rewritePngLinks(card.text, path => destinations.get(path));
+        const represented = new Set(destinations.values());
+        const missing = attachments.filter(image => !represented.has(image.path));
+        if (missing.length) {
+          text = text.trimEnd() + (text.trim() ? '\n\n' : '') +
+            missing.map(image => '[' + escapeMarkdown(image.name) + '](' + image.path + ')').join('\n');
+        }
         writeFileSync(join(folder, filename), writeMarkdown({ ...card, text }, links), 'utf8');
       }
       writeFileSync(join(folder, 'INDEX.md'), index.concat('').join('\n'), 'utf8');
@@ -473,7 +549,7 @@ export function openStore(filename) {
   }
 
   return {
-    snapshot, createBlankCard, renameCard, saveCard, importCards, moveCard, moveSelected, selectCard, selectCards,
+    snapshot, addToChunk, createBlankCard, renameCard, saveCard, importCards, moveCard, moveSelected, selectCard, selectCards,
     setArchived, archiveChecked,
     addImage, getImage, backfillLinkedImage, removeImage, receiptMarkdown, exportSelected, close: () => db.close(),
   };

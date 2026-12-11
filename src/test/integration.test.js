@@ -114,10 +114,118 @@ test('copies and attaches relative PNG links during Markdown import', async t =>
   const { folder } = await request('export', { method: 'POST', body: {}, expected: 201 });
   const names = await readdir(folder);
   const asset = names.find(name => name.endsWith('.png'));
-  const markdown = parseMarkdown(await readFile(join(folder, names.find(name => name.startsWith('card-'))), 'utf8'));
+  assert.deepEqual(names.sort(), ['INDEX.md', 'image-card.md', 'image-card.png']);
+  const markdown = parseMarkdown(await readFile(join(folder, 'image-card.md'), 'utf8'));
   assert.equal(markdown.text, '![Preview](<./' + asset + '>)\n[Same](./' + asset +
     ')\n![Reference][preview]\n\n[preview]: ./' + asset);
   assert.deepEqual(await readFile(join(folder, asset)), bytes);
+});
+
+test('exports colliding titles and multiple attachments without overwriting files or the index', async t => {
+  const { request } = await fixture(t);
+  await request('import', { method: 'POST', body: { files: ['Index', 'Same name', 'Same-name'].map(title => ({
+    name: title + '.md', text: '# Article ' + title + '\n---\nContent',
+  })) } });
+  const { cards } = await request('state');
+  for (const card of cards) {
+    await request('cards/' + card.id + '/selection', { method: 'POST', body: { selected: true } });
+    await request('cards/' + card.id + '/images', { method: 'POST', body: { name: 'picture.png', data: png }, expected: 201 });
+  }
+  await request('cards/' + cards[1].id + '/images', {
+    method: 'POST', body: { name: 'another.png', data: png }, expected: 201,
+  });
+  const { folder } = await request('export', { method: 'POST', body: {}, expected: 201 });
+  const names = await readdir(folder);
+  assert.equal(names.length, 8);
+  assert.ok(names.includes('index-2.md'));
+  assert.ok(names.includes('same-name.md'));
+  assert.ok(names.includes('same-name-2.md'));
+  assert.ok(names.includes('same-name-3.png'));
+  for (const filename of names.filter(name => name !== 'INDEX.md' && name.endsWith('.md'))) {
+    const card = parseMarkdown(await readFile(join(folder, filename), 'utf8'));
+    const paths = [...card.text.matchAll(/\]\(\.\/([^)]+)\)/g)].map(match => match[1]);
+    assert.equal(paths.length, card.title === cards[1].title ? 2 : 1);
+    for (const path of paths) assert.deepEqual(await readFile(join(folder, path)), Buffer.from(png, 'base64'));
+  }
+});
+
+test('persists shared chunk membership without moving or copying cards and validates changes atomically', async t => {
+  const { request, restart, raw } = await fixture(t);
+  const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
+  const a = (await post('cards/quick-add', {}, 201)).id;
+  const b = (await post('cards/quick-add', {}, 201)).id;
+  await post('cards/' + a + '/move', { cell: 8 });
+  await post('cards/selection', { ids: [a, b], mode: 'replace' });
+  assert.deepEqual(await post('chunks', { chunkId: null }, 201), { id: 1, count: 2 });
+  assert.deepEqual(await post('chunks', { chunkId: null, ids: [a] }, 201), { id: 2, count: 1 });
+  assert.deepEqual(await post('chunks', { chunkId: 2, ids: [b, a, b] }), { id: 2, count: 1 });
+  await request('cards/' + a + '/title', { method: 'PATCH', body: { title: 'Shared card' } });
+  await restart();
+  let state = await request('state');
+  assert.deepEqual(state.chunks, [{ id: 1, cardIds: [b, a], selectedCardIds: [] }, { id: 2, cardIds: [a, b], selectedCardIds: [] }]);
+  assert.equal(state.cards.length, 2);
+  assert.equal(state.cards.find(card => card.id === a).cell, 8);
+  assert.equal(state.cards.find(card => card.id === a).title, 'Shared card');
+  await post('chunks', { chunkId: null, ids: [a, 99999] }, 404);
+  await post('chunks', { chunkId: 99999, ids: [a] }, 404);
+  await post('chunks', { chunkId: '1', ids: [a] }, 400);
+  await post('chunks', { ids: [a] }, 400);
+  await post('chunks', { chunkId: null, ids: [] }, 400);
+  await post('cards/' + a + '/archive', { archived: true });
+  await post('chunks', { chunkId: 1, ids: [a] }, 404);
+  await post('cards/' + a + '/archive', { archived: false });
+  state = await request('state');
+  assert.deepEqual(state.chunks, [{ id: 1, cardIds: [b, a], selectedCardIds: [] }, { id: 2, cardIds: [a, b], selectedCardIds: [] }]);
+  assert.equal((await raw('/render-markdown.js')).status, 200);
+});
+
+test('upgrades chunk storage and persists independent selections with bulk actions deduplicated', async t => {
+  const { request, restart } = await fixture(t, database => {
+    const db = new DatabaseSync(database);
+    db.exec(`CREATE TABLE chunks (id INTEGER PRIMARY KEY AUTOINCREMENT) STRICT;
+      CREATE TABLE chunk_cards (
+        chunk_id INTEGER NOT NULL REFERENCES chunks(id),
+        card_id INTEGER NOT NULL REFERENCES cards(id),
+        position INTEGER NOT NULL,
+        PRIMARY KEY (chunk_id, card_id)
+      ) STRICT;
+      INSERT INTO chunks DEFAULT VALUES;`);
+    db.close();
+  });
+  const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
+  const a = (await post('cards/quick-add', {}, 201)).id;
+  const b = (await post('cards/quick-add', {}, 201)).id;
+  await post('chunks', { chunkId: 1, ids: [a, b] });
+  await post('chunks', { chunkId: null, ids: [a] }, 201);
+  const select = (chunkId, ids, mode = 'replace', expected = 200) => post('cards/selection', { chunkId, ids, mode }, expected);
+  await select(null, [a]);
+  let state = await request('state');
+  assert.deepEqual(state.chunks.map(chunk => chunk.selectedCardIds), [[], []]);
+  await select(1, [a]);
+  await select(null, []);
+  await restart();
+  state = await request('state');
+  assert.ok(state.cards.every(card => !card.selected));
+  assert.deepEqual(state.chunks.map(chunk => chunk.selectedCardIds), [[a], []]);
+  await select(2, [a]);
+  await select(1, [b], 'add');
+  await select(1, [a], 'remove');
+  state = await request('state');
+  assert.deepEqual(state.chunks.map(chunk => chunk.selectedCardIds), [[b], [a]]);
+  await select(2, [b], 'replace', 404);
+  await select(999, [], 'replace', 404);
+  await select('1', [], 'replace', 400);
+  assert.deepEqual((await request('state')).chunks, state.chunks);
+  await select(1, [a]);
+  const exported = await post('export', {}, 201);
+  assert.equal(exported.count, 1);
+  assert.deepEqual(await post('cards/move-selected', { cell: 4 }), { count: 1 });
+  assert.equal((await request('state')).cards.find(card => card.id === a).cell, 4);
+  assert.deepEqual(await post('chunks', { chunkId: null }, 201), { id: 3, count: 1 });
+  assert.deepEqual(await post('archive-checked'), { count: 1 });
+  state = await request('state');
+  assert.ok(state.chunks.every(chunk => !chunk.selectedCardIds.length));
+  assert.equal(state.cards.find(card => card.id === a).archived, 1);
 });
 
 test('links the Help page and shows a valid annotated Markdown example in the results drawer', async t => {
@@ -129,7 +237,8 @@ test('links the Help page and shows a valid annotated Markdown example in the re
   const help = await raw('/help');
   assert.equal(help.status, 200);
   const guide = [...(await help.text()).matchAll(/<p>(.*?)<\/p>/g)].map(match => match[1]).join(' ');
-  assert.equal(guide.trim().split(/\s+/).length, 150);
+  assert.match(guide, /Move all selected items to chunk/);
+  assert.match(guide, /Archived cards disappear from chunks until restored/);
 });
 
 test('quick-add assigns unique staged titles and inline rename persists without changing card content', async t => {
@@ -213,10 +322,10 @@ test('persists editing, selection, movement, relationships and images and export
   const names = await readdir(exported.folder);
   assert.equal(names.length, 3);
   const index = await readFile(join(exported.folder, 'INDEX.md'), 'utf8');
-  assert.match(index, /\[Release café v2\]\(card-[^)]+\.md\)\n  - \[test\.png\]\(\.\/image-[^)]+\.png\)/);
-  const markdown = parseMarkdown(await readFile(join(exported.folder, names.find(name => name.startsWith('card-'))), 'utf8'));
+  assert.match(index, /\[Release café v2\]\(release-caf-v2\.md\)\n  - \[test\.png\]\(\.\/release-caf-v2\.png\)/);
+  const markdown = parseMarkdown(await readFile(join(exported.folder, 'release-caf-v2.md'), 'utf8'));
   assert.deepEqual(markdown, {
-    type: 'Plan', title: 'Release café v2', text: 'Keep \u2603 and 中文.',
+    type: 'Plan', title: 'Release café v2', text: 'Keep \u2603 and 中文.\n\n[test.png](./release-caf-v2.png)',
     relations: [{ title: 'check-export', direction: 'subordinate', label: 'included in' }],
   });
   assert.deepEqual(await readFile(join(exported.folder, names.find(name => name.endsWith('.png')))), Buffer.from(png, 'base64'));

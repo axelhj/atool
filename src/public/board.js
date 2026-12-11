@@ -1,6 +1,7 @@
 import { CARD_TYPES, COLUMNS, ROWS } from './markdown.js';
 import { searchCards } from './search.js';
 import { linkedPngPaths, relativeImportPath } from './png-links.js';
+import { renderMarkdown } from './render-markdown.js';
 
 const byId = id => document.getElementById(id);
 const board = byId('board');
@@ -120,7 +121,7 @@ function keepBoardScroll(update) {
   return result;
 }
 
-function createCard(card, relations, images) {
+function createCard(card, relations, images, chunkId = null) {
   const node = element('article', undefined, 'card');
   node.id = 'card-' + card.id;
   node.tabIndex = -1;
@@ -131,7 +132,7 @@ function createCard(card, relations, images) {
   node.addEventListener('dragstart', event => {
     draggedCard = card.id;
     event.dataTransfer.setData(cardDragType, String(card.id));
-    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.effectAllowed = 'copyMove';
   });
   node.addEventListener('dragend', () => {
     draggedCard = null;
@@ -157,7 +158,7 @@ function createCard(card, relations, images) {
     const selected = selection.checked;
     run(async () => {
       try {
-        await api('cards/' + card.id + '/selection', 'POST', { selected });
+        await api('cards/selection', 'POST', { ids: [card.id], mode: selected ? 'add' : 'remove', chunkId });
       } finally {
         await refresh();
       }
@@ -352,15 +353,69 @@ function renderBoard() {
     if (!cell) {
       cell = element('div', undefined, 'cell');
       cell.dataset.cell = index;
-      cell.setAttribute('aria-label', 'Row ' + (Math.floor(index / COLUMNS) + 1) + ', column ' + (index % COLUMNS + 1));
+      cell.dataset.label = index + 1;
+      cell.setAttribute('aria-label', 'Box ' + (index + 1) + ', row ' + (Math.floor(index / COLUMNS) + 1) + ', column ' + (index % COLUMNS + 1));
       board.append(cell);
     }
     placeCardNodes(cell, cards);
   });
-  const count = active.filter(card => card.selected).length;
+  const count = selectedIds().size;
+  byId('move-selected-chunk').disabled = count === 0;
+  renderChunks();
   byId('archive-checked').disabled = count === 0;
   byId('export').disabled = count === 0;
   byId('export').textContent = count ? 'Export selected (' + count + ')' : 'Export selected';
+}
+
+function selectedIds() {
+  const ids = new Set(state.cards.filter(card => card.selected && !card.archived).map(card => card.id));
+  for (const chunk of state.chunks ?? []) {
+    for (const id of chunk.selectedCardIds) if (!cardsById.get(id)?.archived) ids.add(id);
+  }
+  return ids;
+}
+
+function renderChunks() {
+  const container = byId('chunks');
+  for (const preview of container.querySelectorAll('.card-preview')) previewObserver.unobserve(preview);
+  container.replaceChildren(...(state.chunks ?? []).map(chunk => {
+    const box = element('section', undefined, 'chunk');
+    box.dataset.label = 'Chunk ' + chunk.id;
+    box.dataset.chunkId = chunk.id;
+    box.setAttribute('aria-label', 'Chunk ' + chunk.id);
+    for (const id of chunk.cardIds) {
+      const entry = renderedCards.get(id);
+      if (!entry) continue;
+      const images = state.images.filter(image => image.card_id === id);
+      const node = createCard({ ...entry.card, selected: chunk.selectedCardIds.includes(id) }, entry.relations, images, chunk.id);
+      node.id = 'chunk-' + chunk.id + '-card-' + id;
+      box.append(node);
+      const preview = node.querySelector('.card-preview');
+      if (preview) previewObserver.observe(preview);
+    }
+    box.addEventListener('dragover', event => {
+      if (!draggedCard) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = 'copy';
+      box.classList.add('drop-target');
+    });
+    box.addEventListener('dragleave', event => {
+      if (!box.contains(event.relatedTarget)) box.classList.remove('drop-target');
+    });
+    box.addEventListener('drop', event => {
+      if (!draggedCard) return;
+      event.preventDefault();
+      event.stopPropagation();
+      box.classList.remove('drop-target');
+      const id = draggedCard;
+      run(async () => {
+        await api('chunks', 'POST', { chunkId: chunk.id, ids: [id] });
+        await refresh();
+      });
+    });
+    return box;
+  }));
 }
 
 function placeCardNodes(container, nodes) {
@@ -438,11 +493,12 @@ function previewSelection(node, selected) {
 
 boardLayout.addEventListener('pointerdown', event => {
   if (!event.isPrimary || event.button !== 0 || marquee ||
-      !event.target.closest('.cell, #staging, #board') ||
+      !event.target.closest('.cell, #staging, #board, .chunk') ||
       event.target.closest('.card, button, a, input')) return;
   const origin = boardOrigin();
   marquee = {
     pointerId: event.pointerId,
+    chunkId: event.target.closest('.chunk') ? Number(event.target.closest('.chunk').dataset.chunkId) : null,
     startX: event.clientX - origin.x,
     startY: event.clientY - origin.y,
     x: event.clientX,
@@ -453,6 +509,15 @@ boardLayout.addEventListener('pointerdown', event => {
   boardLayout.setPointerCapture(event.pointerId);
   event.preventDefault();
 });
+
+function selectionEntries(chunkId) {
+  if (chunkId === null) return [...renderedCards.values()];
+  const chunk = state.chunks.find(chunk => chunk.id === chunkId);
+  return [...byId('chunks').querySelectorAll('[data-chunk-id="' + chunkId + '"] .card')].map(node => {
+    const id = Number(node.dataset.cardId);
+    return { node, card: { ...cardsById.get(id), selected: chunk.selectedCardIds.includes(id) } };
+  });
+}
 
 function updateMarquee() {
   if (!marquee) return;
@@ -474,7 +539,7 @@ function updateMarquee() {
   const hits = new Set();
   let first;
   let firstEntry = Infinity;
-  for (const { card, node } of renderedCards.values()) {
+  for (const { card, node } of selectionEntries(marquee.chunkId)) {
     if (node.hidden) continue;
     const bounds = node.getBoundingClientRect();
     if (bounds.left >= left + width || bounds.right <= left ||
@@ -494,7 +559,7 @@ function updateMarquee() {
   }
   if (first) marquee.mode = first.selected ? 'remove' : 'add';
   marquee.ids = [...hits];
-  for (const { card, node } of renderedCards.values()) {
+  for (const { card, node } of selectionEntries(marquee.chunkId)) {
     const selected = hits.has(card.id) ? marquee.mode !== 'remove' :
       marquee.mode !== 'replace' && Boolean(card.selected);
     previewSelection(node, selected);
@@ -510,15 +575,15 @@ function trackMarquee(event) {
 
 function finishMarquee(event) {
   if (event.pointerId !== marquee?.pointerId) return;
-  const { ids, mode } = marquee;
+  const { ids, mode, chunkId } = marquee;
   const save = event.type === 'pointerup' && !selectionRectangle.hidden &&
     (mode === 'replace' || ids.length > 0);
   marquee = null;
   selectionRectangle.hidden = true;
-  for (const { card, node } of renderedCards.values()) previewSelection(node, Boolean(card.selected));
+  for (const { card, node } of selectionEntries(chunkId)) previewSelection(node, Boolean(card.selected));
   if (save) run(async () => {
     try {
-      await api('cards/selection', 'POST', { ids, mode });
+      await api('cards/selection', 'POST', { ids, mode, chunkId });
     } finally {
       await refresh();
     }
@@ -544,7 +609,9 @@ const archiveSelectedItems = button('Archive selected', () => {
   cardMenu.hidePopover();
   archiveSelected();
 });
-cardMenu.append(moveItem, moveSelectedItems, archiveSelectedItems);
+cardMenu.append(moveItem, moveSelectedItems,
+  button('Move item to chunk', () => moveToChunk(menuCardId)),
+  button('Move all selected items to chunk', () => moveToChunk()), archiveSelectedItems);
 document.body.append(cardMenu);
 
 boardLayout.addEventListener('contextmenu', event => {
@@ -552,7 +619,7 @@ boardLayout.addEventListener('contextmenu', event => {
   if (!card) return;
   event.preventDefault();
   menuCardId = Number(card.dataset.cardId);
-  const hasSelection = state.cards.some(card => card.selected);
+  const hasSelection = selectedIds().size > 0;
   moveSelectedItems.disabled = !hasSelection;
   archiveSelectedItems.disabled = !hasSelection;
   cardMenu.showPopover();
@@ -561,6 +628,26 @@ boardLayout.addEventListener('contextmenu', event => {
   cardMenu.style.top = Math.max(0, Math.min(event.clientY, document.documentElement.clientHeight - height)) + 'px';
   moveItem.focus({ preventScroll: true });
 });
+
+byId('move-selected-chunk').addEventListener('click', () => moveToChunk());
+
+function moveToChunk(id) {
+  cardMenu.hidePopover();
+  const numbers = (state.chunks ?? []).map(chunk => chunk.id);
+  const answer = window.prompt('Enter a chunk number' + (numbers.length ? ' (' + numbers.join(', ') + ')' : '') +
+    ', or leave blank to create a new chunk.');
+  if (answer === null) return;
+  const chunkId = answer.trim() === '' ? null : Number(answer);
+  if (chunkId !== null && (!/^\d+$/.test(answer.trim()) || !numbers.includes(chunkId))) {
+    report(status, 'Enter an existing chunk number or leave blank for a new chunk.', true);
+    return;
+  }
+  run(async () => {
+    const result = await api('chunks', 'POST', { chunkId, ...(id === undefined ? {} : { ids: [id] }) });
+    await refresh();
+    report(status, 'Cards added to chunk ' + result.id + '.');
+  });
+}
 
 function moveToBox(id) {
   cardMenu.hidePopover();
@@ -817,8 +904,8 @@ for (const type of CARD_TYPES) {
     if (checkbox.checked) hiddenCardTypes.delete(type);
     else hiddenCardTypes.add(type);
     keepBoardScroll(() => {
-      for (const { card, node } of renderedCards.values()) {
-        if (card.type === type) node.hidden = !checkbox.checked;
+      for (const node of boardLayout.querySelectorAll('.card')) {
+        if (cardsById.get(Number(node.dataset.cardId))?.type === type) node.hidden = !checkbox.checked;
       }
       updateStagingVisibility();
     });
@@ -1013,7 +1100,7 @@ function openCardViewer(card, relations, images) {
   byId('card-viewer-type').textContent = card.type;
   byId('card-viewer-title').textContent = card.title;
   const text = byId('card-viewer-text');
-  text.textContent = card.text;
+  renderMarkdown(text, card.text, images);
   text.hidden = !card.text.trim();
 
   const thumbnails = byId('card-viewer-images');

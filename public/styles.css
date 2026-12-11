@@ -150,6 +150,7 @@ main { padding: .75rem 1rem 1rem; }
   padding-top: .3rem;
 }
 .cell {
+  position: relative;
   min-width: 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, var(--card-width));
@@ -157,8 +158,28 @@ main { padding: .75rem 1rem 1rem; }
   align-items: start;
   gap: var(--card-gap);
   border: 1px solid var(--line);
-  padding: var(--cell-padding);
+  padding: 1.4rem var(--cell-padding) var(--cell-padding);
 }
+.cell::before, .chunk::before {
+  content: attr(data-label);
+  position: absolute;
+  top: .15rem;
+  left: .3rem;
+  font-size: .75rem;
+  color: var(--blue, #1759a8);
+}
+#chunks { display: grid; gap: .5rem; margin-top: .75rem; }
+.chunk {
+  position: relative;
+  border: 1px solid var(--line);
+  padding: 1.5rem .3rem .3rem;
+  min-height: 6rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--card-gap);
+}
+.chunk.drop-target { outline: 2px solid #1759a8; }
 .card {
   width: var(--card-width);
   flex: 0 0 auto;
@@ -236,8 +257,8 @@ main { padding: .75rem 1rem 1rem; }
 .card-thumbnails { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .25rem; }
 .image-thumbnail {
   display: block;
-  width: 5mm;
-  height: 5mm;
+  width: 8mm;
+  height: 8mm;
   padding: 0;
   border: 1px solid var(--line);
   cursor: zoom-in;
@@ -289,9 +310,14 @@ dialog {
 dialog::backdrop { background: rgb(0 0 0 / 24%); }
 #card-viewer { width: min(52rem, calc(100vw - 2rem)); overflow-wrap: anywhere; }
 #card-viewer .dialog-header { align-items: flex-start; }
-#card-viewer-text { white-space: pre-wrap; }
+#card-viewer-text { overflow-wrap: anywhere; }
+#card-viewer-text > * + * { margin-top: .75rem; }
+#card-viewer-text p { white-space: pre-line; }
+#card-viewer-text pre { overflow: auto; padding: .5rem; background: #f3f5f7; }
+#card-viewer-text blockquote { border-left: 3px solid #1759a8; margin-left: 0; padding-left: 1rem; }
+#card-viewer-text .markdown-image { width: 20mm; height: 20mm; object-fit: contain; }
 #card-viewer .card-thumbnails { gap: .5rem; margin-top: .75rem; }
-#card-viewer .image-thumbnail { width: 16mm; height: 16mm; }
+#card-viewer .image-thumbnail { width: 20mm; height: 20mm; }
 #card-viewer .card-relations { font-size: .9rem; }
 #image-viewer {
   position: fixed;

@@ -29,6 +29,10 @@ Use the checkbox in the lower-right corner to select a card. **Actions → Expor
 
 ## Markdown format
 
+Board boxes are numbered 1 to 30, left to right. **Move all selected items to chunk** saves selected cards in a numbered box beneath the board. Leave the number blank to create a chunk, or enter an existing chunk number. The card context menu also offers **Move item to chunk**. Drag cards into existing chunks to add them. Each chunk holds references to the original cards: board positions stay unchanged, edits are shared, and the same card can appear in several chunks. Selection is saved independently for each (chunk ID, card ID) pair and for the board. Rectangle selection affects only the board or chunk where the drag starts. Bulk actions use the cards selected anywhere, handling each underlying card once. Membership and selection persist across restarts. Archived cards are hidden in chunks until restored; archiving clears their selections everywhere.
+
+The read-only card modal formats Markdown and shows 20 mm square image previews; collapsed card thumbnails are 8 mm square.
+
 ```markdown
 # Plan Release checklist
 - Related item: verify-import subordinate includes

@@ -16,6 +16,7 @@ const assets = new Map([
   ['/help', ['public/help.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['public/styles.css', 'text/css; charset=utf-8']],
   ['/board.js', ['src/public/board.js', javascriptType]],
+  ['/render-markdown.js', ['src/public/render-markdown.js', javascriptType]],
   ['/graph.js', ['src/public/graph.js', javascriptType]],
   ['/relationship-visibility.js', ['src/public/relationship-visibility.js', javascriptType]],
   ['/search.js', ['src/public/search.js', javascriptType]],
@@ -115,12 +116,16 @@ export function createApp({
         return json({ id: store.createBlankCard() }, 201);
       }
       if (method === 'POST' && path === '/api/cards/selection') {
-        const { ids, mode } = await readJson(request);
-        store.selectCards(ids, mode);
+        const { ids, mode, chunkId } = await readJson(request);
+        store.selectCards(ids, mode, chunkId);
         return json({ ok: true });
       }
       if (method === 'POST' && path === '/api/cards/move-selected') {
         return json({ count: store.moveSelected((await readJson(request)).cell) });
+      }
+      if (method === 'POST' && path === '/api/chunks') {
+        const { chunkId, ids } = await readJson(request);
+        return json(store.addToChunk(chunkId, ids), chunkId === null ? 201 : 200);
       }
       if (method === 'POST' && path === '/api/import') {
         return json(store.importCards((await readJson(request)).files, imageDirectory));
