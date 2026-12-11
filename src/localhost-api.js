@@ -1,9 +1,8 @@
-import { createServer, STATUS_CODES } from 'node:http';
+import { STATUS_CODES } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
-import { dirname, join, posix, resolve } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openStore } from './storage.js';
 import { CARD_TYPES, InputError, validateCard, writeMarkdown } from './markdown.js';
 import { linkedPngPaths, rewritePngLinks } from './png-links.js';
 
@@ -33,12 +32,11 @@ function parseJson(body) {
   return value;
 }
 
-export function createLocalhostApi({ database = join(root, 'data/atool.sqlite'), exportRoot = join(root, 'exports/localhost'),
+export function createAgentApi({ store, exportRoot = join(root, 'exports/localhost'),
   archiveRoot = join(root, 'archived-exports'), logFile = join(root, 'data/localhost-api.jsonl') } = {}) {
-  if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
   mkdirSync(exportRoot, { recursive: true });
   mkdirSync(dirname(logFile), { recursive: true });
-  const store = openStore(database);
+  if (!store) throw new Error('The agent API requires the application store.');
   function load(id) {
     if (!uuid.test(id)) throw new InputError('Invalid export ID.');
     const file = join(exportRoot, id + '.json');
@@ -140,7 +138,7 @@ export function createLocalhostApi({ database = join(root, 'data/atool.sqlite'),
   function html(result, origin) {
     return '<!doctype html><html><head><meta charset="utf-8"><title>Stage export</title></head><body>\n' +
       `<p>Export: ${result.exportId}<br>SHA-256: ${result.contentHash}</p>\n` + result.cards.map(card => {
-        const url = image => `${origin}/exports/${result.exportId}/images?cardTitle=${encodeURIComponent(card.title)}&image=${image.id}`;
+        const url = image => `${origin}/ext/exports/${result.exportId}/images?cardTitle=${encodeURIComponent(card.title)}&image=${image.id}`;
         const destinations = new Map();
         for (const path of linkedPngPaths(card.markdown)) {
           const image = card.images.find(image => image.name === posix.basename(path));
@@ -152,7 +150,10 @@ export function createLocalhostApi({ database = join(root, 'data/atool.sqlite'),
         return '<pre>' + escape(markdown + (extra ? '\n\n' + extra : '')) + '</pre>';
       }).join('\n') + '\n</body></html>';
   }
-  const server = createServer(async (req, res) => {
+  function handles(path) {
+    return path === '/ext' || path.startsWith('/ext/');
+  }
+  async function handle(req, res) {
     let body;
     let logged = false;
     const logRequest = () => {
@@ -165,8 +166,9 @@ export function createLocalhostApi({ database = join(root, 'data/atool.sqlite'),
       res.end(data);
     };
     try {
-      const origin = 'http://127.0.0.1:' + server.address().port;
+      const origin = 'http://127.0.0.1:' + req.socket.localPort;
       const url = new URL(req.url, origin);
+      url.pathname = url.pathname.slice('/ext'.length) || '/';
       if (req.method === 'POST') {
         const parts = []; let size = 0;
         for await (const part of req.iterator({ destroyOnReturn: false })) {
@@ -181,8 +183,8 @@ export function createLocalhostApi({ database = join(root, 'data/atool.sqlite'),
       }
       // Log inputs only, including rejected requests; never log response data.
       logRequest();
-      if (!['127.0.0.1:' + server.address().port, 'localhost:' + server.address().port].includes(req.headers.host) ||
-          (req.headers.origin && req.headers.origin !== origin && req.headers.origin !== 'http://localhost:' + server.address().port)) throw new InputError('Localhost requests only.', 403);
+      if (!['127.0.0.1:' + req.socket.localPort, 'localhost:' + req.socket.localPort].includes(req.headers.host) ||
+          (req.headers.origin && req.headers.origin !== origin && req.headers.origin !== 'http://localhost:' + req.socket.localPort)) throw new InputError('Localhost requests only.', 403);
       if (req.method === 'GET' && url.pathname === '/openapi.json') return send(200, 'application/json', readFileSync(join(root, 'openapi.json')));
       const reportRoute = /^\/stages\/(export\/)?([^/]+)\/reports$/.exec(url.pathname);
       if (req.method === 'POST' && (url.pathname === '/reports' || reportRoute)) {
@@ -233,13 +235,6 @@ export function createLocalhostApi({ database = join(root, 'data/atool.sqlite'),
       send(status, 'application/problem+json', JSON.stringify({ type: 'about:blank', title: STATUS_CODES[status], status, detail,
         instance: req.url, errors: error.errors ?? [{ pointer: '#', detail }] }));
     }
-  });
-  server.once('close', () => store.close());
-  return server;
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const server = createLocalhostApi();
-  server.listen(Number(process.env.LOCALHOST_API_PORT ?? 3211), '127.0.0.1', () => console.log('Localhost API: http://127.0.0.1:' + server.address().port));
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server.close());
+  }
+  return { handles, handle };
 }

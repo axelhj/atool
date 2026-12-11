@@ -18,8 +18,39 @@
     <p>Import related files together so their titles resolve. Dropping files opens Import results, where you can review each outcome and save a receipt. Select cards with their checkboxes, then choose Export selected to write Markdown, attachments, and an index.</p>
     <p>Only checked shows checked cards. Extend graphs follows relationships in both directions to include every connected active card. Drag to pan, scroll to zoom, or select Back to board anytime.</p>
     <p>Archived cards retain their relationships and attachments when you restore them.</p>
-    <p>Board boxes are numbered 1 to 30, left to right. Select cards and choose Move all selected items to stage to save a group below the board. Leave the stage number blank to create a stage, or enter an existing number to add to it. Right-click a card for Move item to stage, or drag it into an existing stage. Cards stay on the board and can belong to several stages. Edits are shared, but each stage copy has its own saved selection. Rectangle selection affects only the board or stage where the drag starts. Bulk actions use cards selected anywhere, handling each card once. Archived cards disappear from stages until restored.</p>
+    <p>Board boxes are numbered 1 to 30, left to right. Select cards and choose Move all selected items to stage to save a group below the board. Leave the stage number blank to create a stage, or enter an existing number to add to it. Right-click a card for Move item to stage, or drag it into an existing stage. Cards stay on the board and can belong to several stages. Edits are shared, but each stage copy has its own saved selection. Rectangle selection selects cards only in the board or stage where the drag starts. A new rectangle clears previous selections everywhere unless Shift is held. Bulk actions use cards selected anywhere, handling each card once. Archived cards disappear from stages until restored.</p>
     <p>Double-click a card title or background to view its formatted Markdown and 2 cm image previews. Collapsed cards show 8 mm thumbnails.</p>
+    <section id="agents" aria-labelledby="agents-heading">
+      <h2 id="agents-heading">For agents</h2>
+      <ul>
+        <li><strong>Plan</strong>: goal or overall approach.</li>
+        <li><strong>Plan step</strong>: task within a plan.</li>
+        <li><strong>Policy</strong>: rule or constraint.</li>
+        <li><strong>Issue</strong>: unresolved problem.</li>
+        <li><strong>Article</strong>: documentation or work report.</li>
+      </ul>
+      <p>Cards have a title, a full Markdown description, and optional attached pictures. Relations connect cards by exact title. Direction describes the related card relative to this card; arrows point from superior to subordinate.</p>
+      <pre><code># Plan Release
+- Related item: Verify tests subordinate includes
+---
+## Description
+Ship after verification.
+![Checklist](checklist.png)</code></pre>
+      <p>Here, Verify tests is subordinate to Release. Relation lines are optional.</p>
+      <p>Consumer API routes (same server as the board):</p>
+      <ul>
+        <li><code>GET /ext/openapi.json</code>: full API contract.</li>
+        <li><code>GET /ext/exports?stageId={id}</code>: export a stage as HTML containing structured Markdown.</li>
+        <li><code>POST /ext/exports/search</code>: export stageId filtered by search, anySearch, and filter.cardType.</li>
+        <li><code>GET /ext/stages/{stageId}/images</code>: current pictures.</li>
+        <li><code>GET /ext/exports/{exportId}/images</code>: exported pictures. Both image routes require cardTitle and image query parameters.</li>
+        <li><code>DELETE /ext/exports/{exportId}</code>: archive that export.</li>
+        <li><code>POST /ext/reports</code>: create an Article.</li>
+        <li><code>POST /ext/stages/{stageId}/reports</code>: report to a stage.</li>
+        <li><code>POST /ext/stages/export/{exportId}/reports</code>: report to the export's original stage.</li>
+      </ul>
+      <p>Reports accept plain text or JSON: description contains Markdown; title, stageId, and exportId are optional. Supplied targets must agree. Picture URLs in exported Markdown are prepared for that snapshot.</p>
+    </section>
   </main>
 </body>
 </html>

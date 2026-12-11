@@ -141,7 +141,7 @@ export function openStore(filename) {
     }
   }
 
-  // Triggers also see writes made by the frontend's separate SQLite connection.
+  // Triggers invalidate exports after writes, including writes from other SQLite connections.
   db.exec(`CREATE TABLE IF NOT EXISTS export_revision (id INTEGER PRIMARY KEY, version INTEGER NOT NULL);
     INSERT OR IGNORE INTO export_revision VALUES (1, 0);`);
   for (const table of ['cards', 'relations', 'images', 'stages', 'stage_cards']) {
@@ -197,7 +197,9 @@ export function openStore(filename) {
     return transaction(() => {
       for (const id of ids) getCard(id, true);
       if (stageId === null) stageId = Number(db.prepare('INSERT INTO stages DEFAULT VALUES').run().lastInsertRowid);
-      else if (!db.prepare('SELECT 1 FROM stages WHERE id = ?').get(stageId)) throw new InputError('Stage not found.', 404);
+      else if (!db.prepare('SELECT 1 FROM stages WHERE id = ?').get(stageId)) {
+        db.prepare('INSERT INTO stages (id) VALUES (?)').run(stageId);
+      }
       let position = db.prepare('SELECT coalesce(max(position), -1) + 1 AS next FROM stage_cards WHERE stage_id = ?').get(stageId).next;
       const insert = db.prepare('INSERT OR IGNORE INTO stage_cards (stage_id, card_id, position) VALUES (?, ?, ?)');
       let count = 0;
@@ -209,6 +211,21 @@ export function openStore(filename) {
   function selectedCardIds() {
     return db.prepare(`SELECT id FROM cards WHERE archived = 0 AND
       (selected = 1 OR id IN (SELECT card_id FROM stage_cards WHERE selected = 1)) ORDER BY id`).all().map(row => row.id);
+  }
+
+  function removeFromStage(stageId, cardId) {
+    if (!Number.isSafeInteger(stageId) || stageId < 1 || !Number.isSafeInteger(cardId) || cardId < 1) {
+      throw new InputError('Invalid stage or card number.');
+    }
+    return transaction(() => {
+      if (!db.prepare('SELECT 1 FROM stage_cards WHERE stage_id = ? AND card_id = ?').get(stageId, cardId)) {
+        throw new InputError('Card not found in stage.', 404);
+      }
+      db.prepare('DELETE FROM stage_cards WHERE stage_id = ? AND card_id = ?').run(stageId, cardId);
+      const remaining = db.prepare('SELECT 1 FROM stage_cards WHERE stage_id = ?').get(stageId);
+      if (!remaining) db.prepare('DELETE FROM stages WHERE id = ?').run(stageId);
+      return { removed: true, stageDeleted: !remaining };
+    });
   }
 
   function checkTitle(title, id = 0) {
@@ -420,10 +437,12 @@ export function openStore(filename) {
     selectCards([id], selected ? 'add' : 'remove');
   }
 
-  function selectCards(ids, mode, stageId = null) {
+  function selectCards(ids, mode, stageId = null, resetAll = false) {
     if (!Array.isArray(ids) || !ids.every(id => Number.isSafeInteger(id) && id > 0) ||
         !['replace', 'add', 'remove'].includes(mode)) throw new InputError('Invalid card selection.');
+    if (typeof resetAll !== 'boolean' || (resetAll && mode !== 'replace')) throw new InputError('Invalid selection reset.');
     transaction(() => {
+      if (resetAll) db.exec('UPDATE cards SET selected = 0 WHERE selected = 1; UPDATE stage_cards SET selected = 0 WHERE selected = 1;');
       if (stageId !== null) {
         if (!Number.isSafeInteger(stageId) || stageId < 1) throw new InputError('Invalid stage number.');
         if (!db.prepare('SELECT 1 FROM stages WHERE id = ?').get(stageId)) throw new InputError('Stage not found.', 404);
@@ -609,7 +628,7 @@ export function openStore(filename) {
   }
 
   return {
-    snapshot, exportSource, addToStage, createBlankCard, createReport, renameCard, saveCard, importCards, moveCard, moveSelected, selectCard, selectCards,
+    snapshot, exportSource, addToStage, removeFromStage, createBlankCard, createReport, renameCard, saveCard, importCards, moveCard, moveSelected, selectCard, selectCards,
     setArchived, archiveChecked,
     addImage, getImage, backfillLinkedImage, removeImage, receiptMarkdown, exportSelected, close: () => db.close(),
   };

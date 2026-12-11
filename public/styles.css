@@ -193,6 +193,21 @@ main { padding: .75rem 1rem 1rem; }
   user-select: none;
 }
 .card.selected, .drop-target { background: var(--light-blue); }
+.card-remove-stage {
+  display: flex;
+  position: relative;
+  top: 2px;
+  flex: 0 0 auto;
+  align-self: flex-start;
+  padding: 0;
+  color: var(--blue);
+  border: 0;
+  background: transparent;
+  line-height: 1;
+  cursor: pointer;
+}
+.card-remove-stage svg { width: 11.7px; height: 11.7px; }
+.card-remove-stage:hover, .card-remove-stage:focus-visible { color: var(--dark-blue, #12457f); }
 
 .selection-rectangle {
   position: fixed;
@@ -224,6 +239,8 @@ main { padding: .75rem 1rem 1rem; }
 #staging .card.drop-after { box-shadow: inset -3px 0 var(--blue); }
 .card-type { font-size: .73rem; color: var(--muted); }
 .card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: .25rem; }
+.card-actions { display: flex; align-items: flex-start; gap: .25rem; flex-shrink: 0; }
+.card-actions button { align-self: flex-start; line-height: 1; }
 .card-heading { flex: 1; min-width: 0; }
 .card-title {
   margin: 0;
@@ -233,7 +250,7 @@ main { padding: .75rem 1rem 1rem; }
 }
 .card-selection { display: block; margin: .15rem 0 0 auto; accent-color: var(--blue); }
 .card-edit {
-  padding: 0 .15rem;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--blue);
@@ -310,6 +327,7 @@ dialog {
 dialog::backdrop { background: rgb(0 0 0 / 24%); }
 #card-viewer { width: min(52rem, calc(100vw - 2rem)); overflow-wrap: anywhere; }
 #card-viewer .dialog-header { align-items: flex-start; }
+.card-viewer-actions { display: flex; align-items: center; gap: .5rem; }
 #card-viewer-text { overflow-wrap: anywhere; }
 #card-viewer-text > * + * { margin-top: .75rem; }
 #card-viewer-text p { white-space: pre-line; }

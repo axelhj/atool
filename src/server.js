@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { InputError } from './markdown.js';
 import { openStore } from './storage.js';
 import { copyLinkedPng } from './project-images.js';
+import { createAgentApi } from './localhost-api.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const jsonType = 'application/json; charset=utf-8';
@@ -14,6 +15,7 @@ const assets = new Map([
   ['/', ['public/index.html', 'text/html; charset=utf-8']],
   ['/graph', ['public/graph.html', 'text/html; charset=utf-8']],
   ['/help', ['public/help.html', 'text/html; charset=utf-8']],
+  ['/api/openapi.json', ['openapi-board.json', jsonType]],
   ['/styles.css', ['public/styles.css', 'text/css; charset=utf-8']],
   ['/board.js', ['src/public/board.js', javascriptType]],
   ['/render-markdown.js', ['src/public/render-markdown.js', javascriptType]],
@@ -52,6 +54,9 @@ export function createApp({
   database = join(root, 'data', 'atool.sqlite'),
   exportRoot = join(root, 'exports'),
   imageDirectory = join(root, 'images'),
+  agentExportRoot = join(exportRoot, 'localhost'),
+  archiveRoot = join(root, 'archived-exports'),
+  logFile = join(root, 'data/localhost-api.jsonl'),
   examples = false,
 } = {}) {
   if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
@@ -68,7 +73,10 @@ export function createApp({
     }
   }
 
+  const agentApi = createAgentApi({ store, exportRoot: agentExportRoot, archiveRoot, logFile });
   const server = createServer(async (request, response) => {
+    const requestPath = new URL(request.url, 'http://localhost').pathname;
+    if (agentApi.handles(requestPath)) return agentApi.handle(request, response);
     function send(code, contentType, data, headers) {
       response.writeHead(code, {
         'Content-Type': contentType,
@@ -116,8 +124,8 @@ export function createApp({
         return json({ id: store.createBlankCard() }, 201);
       }
       if (method === 'POST' && path === '/api/cards/selection') {
-        const { ids, mode, stageId } = await readJson(request);
-        store.selectCards(ids, mode, stageId);
+        const { ids, mode, stageId, resetAll } = await readJson(request);
+        store.selectCards(ids, mode, stageId, resetAll);
         return json({ ok: true });
       }
       if (method === 'POST' && path === '/api/cards/move-selected') {
@@ -126,6 +134,10 @@ export function createApp({
       if (method === 'POST' && path === '/api/stages') {
         const { stageId, ids } = await readJson(request);
         return json(store.addToStage(stageId, ids), stageId === null ? 201 : 200);
+      }
+      const stageCard = /^\/api\/stages\/([1-9]\d*)\/cards\/([1-9]\d*)$/.exec(path);
+      if (method === 'DELETE' && stageCard) {
+        return json(store.removeFromStage(Number(stageCard[1]), Number(stageCard[2])));
       }
       if (method === 'POST' && path === '/api/import') {
         return json(store.importCards((await readJson(request)).files, imageDirectory));
@@ -182,6 +194,13 @@ export function createApp({
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT ?? 3210);
   const server = createApp({ examples: process.argv.includes('--examples') });
+  server.once('error', error => {
+    console.error(error.code === 'EADDRINUSE'
+      ? `Cannot start Atool: port ${port} is already in use. Stop the existing instance first.`
+      : `Cannot start Atool: ${error.message}`);
+    process.exitCode = 1;
+    server.close();
+  });
   server.listen(port, '127.0.0.1', () => {
     console.log('Atool is running at http://127.0.0.1:' + server.address().port);
   });

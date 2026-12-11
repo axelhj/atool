@@ -3,15 +3,15 @@
   "info": {
     "title": "Atool localhost export API",
     "version": "1.0.0",
-    "description": "Dedicated loopback listener, separate from frontend routes. Requests and their URL/body parameters are logged to data/localhost-api.jsonl; response data is never logged. Only same-listener browser origins are accepted. PNG is the application's currently supported image format."
+    "description": "Agent export/report API mounted under /ext/ on the same loopback server as the frontend. Requests and their URL/body parameters are logged to data/localhost-api.jsonl; response data is never logged. Only same-server browser origins are accepted. PNG is the supported image format."
   },
   "servers": [
     {
-      "url": "http://127.0.0.1:3211"
+      "url": "/"
     }
   ],
   "paths": {
-    "/exports": {
+    "/ext/exports": {
       "get": {
         "operationId": "exportStage",
         "summary": "Export an active stage as HTML",
@@ -66,7 +66,7 @@
         }
       }
     },
-    "/exports/search": {
+    "/ext/exports/search": {
       "post": {
         "operationId": "searchExport",
         "summary": "Export cards matching substring filters",
@@ -152,7 +152,7 @@
         }
       }
     },
-    "/exports/{exportId}": {
+    "/ext/exports/{exportId}": {
       "delete": {
         "operationId": "archiveExport",
         "summary": "Delete an export by archiving its snapshot",
@@ -185,11 +185,11 @@
         }
       }
     },
-    "/openapi.json": {
+    "/ext/openapi.json": {
       "get": {
         "operationId": "openapi",
         "summary": "Read this API contract",
-        "description": "Returns the OpenAPI contract for the dedicated localhost listener as a JSON document. The contract describes export creation, substring search, image retrieval, deletion, required parameters, response headers, and error shapes. This endpoint belongs to the separate API process and does not expose the frontend application or its routes. Like other requests, accessing the contract records request inputs in the JSON Lines request log without recording the returned document. Clients can use this contract to construct requests against the listener's configured localhost port.",
+        "description": "Returns the agent API contract. It describes only /ext/ routes. The separate frontend contract is available at /api/openapi.json on the same server.",
         "responses": {
           "200": {
             "description": "OpenAPI 3.1 document.",
@@ -214,7 +214,7 @@
         }
       }
     },
-    "/stages/{stageId}/images": {
+    "/ext/stages/{stageId}/images": {
       "get": {
         "operationId": "stageImage",
         "summary": "Read a live stage image",
@@ -275,7 +275,7 @@
         }
       }
     },
-    "/exports/{exportId}/images": {
+    "/ext/exports/{exportId}/images": {
       "get": {
         "operationId": "exportImage",
         "summary": "Read a snapshot export image",
@@ -335,7 +335,7 @@
         }
       }
     },
-    "/reports": {
+    "/ext/reports": {
       "post": {
         "operationId": "createReport",
         "summary": "Create an Article work report",
@@ -446,7 +446,7 @@
         }
       }
     },
-    "/stages/{stageId}/reports": {
+    "/ext/stages/{stageId}/reports": {
       "post": {
         "operationId": "createStageReport",
         "summary": "Create an Article work report",
@@ -567,7 +567,7 @@
         }
       }
     },
-    "/stages/export/{exportId}/reports": {
+    "/ext/stages/export/{exportId}/reports": {
       "post": {
         "operationId": "createExportReport",
         "summary": "Create an Article work report",

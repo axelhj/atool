@@ -16,6 +16,8 @@ async function fixture(t, prepare) {
     database: join(folder, 'cards.sqlite'),
     exportRoot: join(folder, 'exports'),
     imageDirectory: join(folder, 'images'),
+    archiveRoot: join(folder, 'archived-exports'),
+    logFile: join(folder, 'requests.jsonl'),
   };
   let server;
   let base;
@@ -51,6 +53,20 @@ async function fixture(t, prepare) {
 }
 
 const seedNames = ['Plan', 'Plan Step', 'Policy', 'Issue', 'Article'].map(type => 'Example ' + type + '.md');
+
+test('serves a separate board API contract with only frontend endpoints', async t => {
+  const { raw } = await fixture(t);
+  const response = await raw('/api/openapi.json');
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /application\/json/);
+  const contract = await response.json();
+  assert.equal(contract.openapi, '3.1.0');
+  assert.equal(Object.keys(contract.paths).length, 20);
+  assert.ok(Object.keys(contract.paths).every(path => path.startsWith('/api/')));
+  assert.ok(contract.paths['/api/cards/{id}'].patch);
+  assert.ok(contract.paths['/api/stages'].post);
+  assert.ok(!contract.paths['/exports']);
+});
 
 test('serves app assets, imports examples and records a mixed batch receipt', async t => {
   const { request, raw, restart } = await fixture(t);
@@ -167,7 +183,7 @@ test('persists shared stage membership without moving or copying cards and valid
   assert.equal(state.cards.find(card => card.id === a).cell, 8);
   assert.equal(state.cards.find(card => card.id === a).title, 'Shared card');
   await post('stages', { stageId: null, ids: [a, 99999] }, 404);
-  await post('stages', { stageId: 99999, ids: [a] }, 404);
+  assert.deepEqual(await post('stages', { stageId: 99999, ids: [a] }), { id: 99999, count: 1 });
   await post('stages', { stageId: '1', ids: [a] }, 400);
   await post('stages', { ids: [a] }, 400);
   await post('stages', { stageId: null, ids: [] }, 400);
@@ -226,6 +242,46 @@ test('upgrades stage storage and persists independent selections with bulk actio
   state = await request('state');
   assert.ok(state.stages.every(stage => !stage.selectedCardIds.length));
   assert.equal(state.cards.find(card => card.id === a).archived, 1);
+});
+
+test('rectangle replacement resets all contexts atomically while additive selections stay independent', async t => {
+  const { request, restart } = await fixture(t);
+  const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
+  const a = (await post('cards/quick-add', {}, 201)).id;
+  const b = (await post('cards/quick-add', {}, 201)).id;
+  await post('stages', { stageId: null, ids: [a, b] }, 201);
+  await post('stages', { stageId: null, ids: [a] }, 201);
+  const select = (stageId, ids, mode = 'add', resetAll = false, expected = 200) =>
+    post('cards/selection', { stageId, ids, mode, resetAll }, expected);
+  await select(null, [a]);
+  await select(1, [a]);
+  await select(2, [a]);
+  await select(1, [b], 'replace', true);
+  let state = await request('state');
+  assert.ok(state.cards.every(card => !card.selected));
+  assert.deepEqual(state.stages.map(stage => stage.selectedCardIds), [[b], []]);
+  await select(null, [a]);
+  await select(2, [a]);
+  await select(1, [a], 'remove');
+  state = await request('state');
+  assert.equal(state.cards.find(card => card.id === a).selected, 1);
+  assert.deepEqual(state.stages.map(stage => stage.selectedCardIds), [[b], [a]]);
+  await select(2, [b], 'replace', true, 404);
+  await select(999, [], 'replace', true, 404);
+  await select(null, [999], 'replace', true, 404);
+  await select(null, [], 'add', true, 400);
+  assert.deepEqual(await request('state'), state);
+  await select(null, [b], 'replace', true);
+  state = await request('state');
+  assert.deepEqual(state.cards.filter(card => card.selected).map(card => card.id), [b]);
+  assert.deepEqual(state.stages.map(stage => stage.selectedCardIds), [[], []]);
+  await select(1, [a]);
+  await select(2, [], 'replace', true);
+  await restart();
+  state = await request('state');
+  assert.ok(state.cards.every(card => !card.selected));
+  assert.deepEqual(state.stages.map(stage => stage.selectedCardIds), [[], []]);
+  await post('export', {}, 400);
 });
 
 test('links the Help page and shows a valid annotated Markdown example in the results drawer', async t => {

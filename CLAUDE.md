@@ -31,3 +31,5 @@ The application is implemented as plain javascript with a separated stylesheet. 
 not embellished; plain black and white boxes with blue design elements to delineate hierarchy is used.
 
 Commit completed project changes after verifying them. Credit Codex contributions with the `Co-developed-by: Codex <codex@openai.com>` commit trailer.
+
+On agent session resume or start, restart the api in the background. Leave it running after the agent session is closed.

@@ -20,6 +20,7 @@ const closeEditor = byId('close-editor');
 const editorStatus = byId('editor-status');
 const archive = byId('archive');
 const cardViewer = byId('card-viewer');
+const cardViewerEdit = byId('card-viewer-edit');
 const imageViewer = byId('image-viewer');
 const viewerImage = byId('viewer-image');
 const imageCaption = byId('image-caption');
@@ -150,6 +151,16 @@ function createCard(card, relations, images, stageId = null) {
   edit.className = 'card-edit';
   edit.title = 'Edit card';
   edit.setAttribute('aria-label', 'Edit ' + card.title);
+  const removeFromStage = stageId === null ? null : button('×', () => run(async () => {
+    await api('stages/' + stageId + '/cards/' + card.id, 'DELETE');
+    await refresh();
+  }));
+  if (removeFromStage) {
+    removeFromStage.innerHTML = '<svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true"><path d="M1 1L12 12M12 1L1 12" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
+    removeFromStage.className = 'card-remove-stage';
+    removeFromStage.title = 'Remove from stage';
+    removeFromStage.setAttribute('aria-label', 'Remove ' + card.title + ' from stage ' + stageId);
+  }
   const selection = element('input', undefined, 'card-selection');
   selection.type = 'checkbox';
   selection.checked = Boolean(card.selected);
@@ -165,7 +176,11 @@ function createCard(card, relations, images, stageId = null) {
     });
   });
   const header = element('header', undefined, 'card-header');
-  header.append(heading, edit);
+  header.append(heading);
+  const actions = element('div', undefined, 'card-actions');
+  if (removeFromStage) actions.append(removeFromStage);
+  actions.append(edit);
+  header.append(actions);
   node.append(header);
   if (card.text.trim()) appendCardText(node, card);
   if (images.length) {
@@ -519,6 +534,10 @@ function selectionEntries(stageId) {
   });
 }
 
+function allSelectionEntries() {
+  return [null, ...(state.stages ?? []).map(stage => stage.id)].flatMap(selectionEntries);
+}
+
 function updateMarquee() {
   if (!marquee) return;
   const origin = boardOrigin();
@@ -559,6 +578,9 @@ function updateMarquee() {
   }
   if (first) marquee.mode = first.selected ? 'remove' : 'add';
   marquee.ids = [...hits];
+  if (marquee.mode === 'replace') {
+    for (const { node } of allSelectionEntries()) previewSelection(node, false);
+  }
   for (const { card, node } of selectionEntries(marquee.stageId)) {
     const selected = hits.has(card.id) ? marquee.mode !== 'remove' :
       marquee.mode !== 'replace' && Boolean(card.selected);
@@ -580,10 +602,10 @@ function finishMarquee(event) {
     (mode === 'replace' || ids.length > 0);
   marquee = null;
   selectionRectangle.hidden = true;
-  for (const { card, node } of selectionEntries(stageId)) previewSelection(node, Boolean(card.selected));
+  for (const { card, node } of allSelectionEntries()) previewSelection(node, Boolean(card.selected));
   if (save) run(async () => {
     try {
-      await api('cards/selection', 'POST', { ids, mode, stageId });
+      await api('cards/selection', 'POST', { ids, mode, stageId, resetAll: mode === 'replace' });
     } finally {
       await refresh();
     }
@@ -1096,7 +1118,20 @@ relationZone.addEventListener('drop', event => {
   if (card) chooseRelation(card);
 });
 
+let viewedCard;
+let viewedRelations;
+
+cardViewerEdit.addEventListener('click', () => {
+  if (!viewedCard) return;
+  const card = viewedCard;
+  const relations = viewedRelations;
+  cardViewer.close();
+  openEditor(card, relations);
+});
+
 function openCardViewer(card, relations, images) {
+  viewedCard = card;
+  viewedRelations = relations;
   byId('card-viewer-type').textContent = card.type;
   byId('card-viewer-title').textContent = card.title;
   const text = byId('card-viewer-text');

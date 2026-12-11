@@ -4,9 +4,9 @@
   "type": "module",
   "engines": { "node": ">=22.13.0" },
   "scripts": {
-    "start:api": "node src/localhost-api.js",
     "start": "node src/server.js",
-    "start:examples": "node src/server.js --examples",
+    "start:watch": "node src/watch.js",
+    "start:examples": "node src/watch.js --examples",
     "test": "node --test"
   }
 }

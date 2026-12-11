@@ -31,6 +31,19 @@ test('strict Markdown round-trips all five card types, relationships, and Unicod
   assert.deepEqual(parseMarkdown('# Plan Empty\n---'), { type: 'Plan', title: 'Empty', text: '', relations: [] });
 });
 
+test('structured Markdown always includes the mandatory separator without relations', () => {
+  for (const type of CARD_TYPES) {
+    for (const text of ['', 'Body text', '---\nBody divider']) {
+      const card = { type, title: 'Standalone card', text };
+      const expected = '# ' + type + ' Standalone card\n---\n' + text;
+      assert.equal(writeMarkdown(card), expected);
+      assert.equal(writeMarkdown(card, []), expected);
+      assert.deepEqual(parseMarkdown(expected), { ...card, relations: [] });
+      assert.throws(() => parseMarkdown('# ' + type + ' Standalone card\nBody without separator'), /---/);
+    }
+  }
+});
+
 test('invalid headers, titles and relation lines are rejected', () => {
   for (const input of [
     '# Task Title\n---\nText',
