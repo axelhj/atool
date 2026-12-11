@@ -160,7 +160,7 @@ main { padding: .75rem 1rem 1rem; }
   border: 1px solid var(--line);
   padding: 1.4rem var(--cell-padding) var(--cell-padding);
 }
-.cell::before, .chunk::before {
+.cell::before, .stage::before {
   content: attr(data-label);
   position: absolute;
   top: .15rem;
@@ -168,8 +168,8 @@ main { padding: .75rem 1rem 1rem; }
   font-size: .75rem;
   color: var(--blue, #1759a8);
 }
-#chunks { display: grid; gap: .5rem; margin-top: .75rem; }
-.chunk {
+#stages { display: grid; gap: .5rem; margin-top: .75rem; }
+.stage {
   position: relative;
   border: 1px solid var(--line);
   padding: 1.5rem .3rem .3rem;
@@ -179,7 +179,7 @@ main { padding: .75rem 1rem 1rem; }
   align-items: flex-start;
   gap: var(--card-gap);
 }
-.chunk.drop-target { outline: 2px solid #1759a8; }
+.stage.drop-target { outline: 2px solid #1759a8; }
 .card {
   width: var(--card-width);
   flex: 0 0 auto;

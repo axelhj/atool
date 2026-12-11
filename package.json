@@ -4,6 +4,7 @@
   "type": "module",
   "engines": { "node": ">=22.13.0" },
   "scripts": {
+    "start:api": "node src/localhost-api.js",
     "start": "node src/server.js",
     "start:examples": "node src/server.js --examples",
     "test": "node --test"

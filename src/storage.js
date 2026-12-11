@@ -76,6 +76,25 @@ export function openStore(filename) {
   const db = new DatabaseSync(filename);
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
   migrateBoard(db);
+  // Rename legacy tables in place so IDs, membership, selection and sequences survive.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'chunks'").get()) {
+      for (const table of ['chunks', 'chunk_cards']) {
+        for (const event of ['INSERT', 'UPDATE', 'DELETE']) {
+          db.exec(`DROP TRIGGER IF EXISTS export_${table}_${event}`);
+        }
+      }
+      db.exec(`ALTER TABLE chunks RENAME TO stages;
+        ALTER TABLE chunk_cards RENAME TO stage_cards;
+        ALTER TABLE stage_cards RENAME COLUMN chunk_id TO stage_id;`);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    db.close();
+    throw error;
+  }
   db.exec(`
     ${cardTable('cards')}
     CREATE INDEX IF NOT EXISTS board_order ON cards (cell, position);
@@ -97,17 +116,17 @@ export function openStore(filename) {
       bytes BLOB NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS chunks (id INTEGER PRIMARY KEY AUTOINCREMENT) STRICT;
-    CREATE TABLE IF NOT EXISTS chunk_cards (
-      chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+    CREATE TABLE IF NOT EXISTS stages (id INTEGER PRIMARY KEY AUTOINCREMENT) STRICT;
+    CREATE TABLE IF NOT EXISTS stage_cards (
+      stage_id INTEGER NOT NULL REFERENCES stages(id) ON DELETE CASCADE,
       card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
       position INTEGER NOT NULL CHECK (position >= 0),
       selected INTEGER NOT NULL DEFAULT 0 CHECK (selected IN (0, 1)),
-      PRIMARY KEY (chunk_id, card_id)
+      PRIMARY KEY (stage_id, card_id)
     ) STRICT;
   `);
-  if (!db.prepare('PRAGMA table_info(chunk_cards)').all().some(column => column.name === 'selected')) {
-    db.exec('ALTER TABLE chunk_cards ADD COLUMN selected INTEGER NOT NULL DEFAULT 0 CHECK (selected IN (0, 1))');
+  if (!db.prepare('PRAGMA table_info(stage_cards)').all().some(column => column.name === 'selected')) {
+    db.exec('ALTER TABLE stage_cards ADD COLUMN selected INTEGER NOT NULL DEFAULT 0 CHECK (selected IN (0, 1))');
   }
 
   function transaction(work) {
@@ -120,6 +139,27 @@ export function openStore(filename) {
       db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  // Triggers also see writes made by the frontend's separate SQLite connection.
+  db.exec(`CREATE TABLE IF NOT EXISTS export_revision (id INTEGER PRIMARY KEY, version INTEGER NOT NULL);
+    INSERT OR IGNORE INTO export_revision VALUES (1, 0);`);
+  for (const table of ['cards', 'relations', 'images', 'stages', 'stage_cards']) {
+    for (const event of ['INSERT', 'UPDATE', 'DELETE']) {
+      db.exec(`CREATE TRIGGER IF NOT EXISTS export_${table}_${event} AFTER ${event} ON ${table}
+        BEGIN UPDATE export_revision SET version = version + 1 WHERE id = 1; END;`);
+    }
+  }
+  let exportCache;
+  function exportSource() {
+    return transaction(() => {
+      const { version } = db.prepare('SELECT version FROM export_revision WHERE id = 1').get();
+      if (exportCache?.version !== version) {
+        exportCache = { version, ...snapshot(), imageBytes: new Map(
+          db.prepare('SELECT id, bytes FROM images ORDER BY id').all().map(row => [row.id, Buffer.from(row.bytes)])) };
+      }
+      return exportCache;
+    });
   }
 
   function getCard(id, active = false) {
@@ -135,18 +175,18 @@ export function openStore(filename) {
           staging_order.position, cards.id`).all(),
       relations: db.prepare('SELECT * FROM relations ORDER BY superior, subordinate, label').all(),
       images: db.prepare('SELECT id, card_id, name FROM images ORDER BY id').all(),
-      chunks: db.prepare('SELECT id FROM chunks ORDER BY id').all().map(chunk => ({
-        ...chunk, cardIds: db.prepare('SELECT card_id FROM chunk_cards WHERE chunk_id = ? ORDER BY position, card_id')
-          .all(chunk.id).map(row => row.card_id),
-        selectedCardIds: db.prepare('SELECT card_id FROM chunk_cards WHERE chunk_id = ? AND selected = 1 ORDER BY position, card_id')
-          .all(chunk.id).map(row => row.card_id),
+      stages: db.prepare('SELECT id FROM stages ORDER BY id').all().map(stage => ({
+        ...stage, cardIds: db.prepare('SELECT card_id FROM stage_cards WHERE stage_id = ? ORDER BY position, card_id')
+          .all(stage.id).map(row => row.card_id),
+        selectedCardIds: db.prepare('SELECT card_id FROM stage_cards WHERE stage_id = ? AND selected = 1 ORDER BY position, card_id')
+          .all(stage.id).map(row => row.card_id),
       })),
       receipt: JSON.parse(db.prepare("SELECT value FROM metadata WHERE key = 'receipt'").get()?.value ?? 'null'),
     };
   }
 
-  function addToChunk(chunkId, ids) {
-    if (chunkId !== null && (!Number.isSafeInteger(chunkId) || chunkId < 1)) throw new InputError('Invalid chunk number.');
+  function addToStage(stageId, ids) {
+    if (stageId !== null && (!Number.isSafeInteger(stageId) || stageId < 1)) throw new InputError('Invalid stage number.');
     if (ids === undefined) {
       const selected = new Set(selectedCardIds());
       ids = snapshot().cards.filter(card => selected.has(card.id)).map(card => card.id);
@@ -156,19 +196,19 @@ export function openStore(filename) {
     }
     return transaction(() => {
       for (const id of ids) getCard(id, true);
-      if (chunkId === null) chunkId = Number(db.prepare('INSERT INTO chunks DEFAULT VALUES').run().lastInsertRowid);
-      else if (!db.prepare('SELECT 1 FROM chunks WHERE id = ?').get(chunkId)) throw new InputError('Chunk not found.', 404);
-      let position = db.prepare('SELECT coalesce(max(position), -1) + 1 AS next FROM chunk_cards WHERE chunk_id = ?').get(chunkId).next;
-      const insert = db.prepare('INSERT OR IGNORE INTO chunk_cards (chunk_id, card_id, position) VALUES (?, ?, ?)');
+      if (stageId === null) stageId = Number(db.prepare('INSERT INTO stages DEFAULT VALUES').run().lastInsertRowid);
+      else if (!db.prepare('SELECT 1 FROM stages WHERE id = ?').get(stageId)) throw new InputError('Stage not found.', 404);
+      let position = db.prepare('SELECT coalesce(max(position), -1) + 1 AS next FROM stage_cards WHERE stage_id = ?').get(stageId).next;
+      const insert = db.prepare('INSERT OR IGNORE INTO stage_cards (stage_id, card_id, position) VALUES (?, ?, ?)');
       let count = 0;
-      for (const id of new Set(ids)) count += Number(insert.run(chunkId, id, position++).changes);
-      return { id: chunkId, count };
+      for (const id of new Set(ids)) count += Number(insert.run(stageId, id, position++).changes);
+      return { id: stageId, count };
     });
   }
 
   function selectedCardIds() {
     return db.prepare(`SELECT id FROM cards WHERE archived = 0 AND
-      (selected = 1 OR id IN (SELECT card_id FROM chunk_cards WHERE selected = 1)) ORDER BY id`).all().map(row => row.id);
+      (selected = 1 OR id IN (SELECT card_id FROM stage_cards WHERE selected = 1)) ORDER BY id`).all().map(row => row.id);
   }
 
   function checkTitle(title, id = 0) {
@@ -188,6 +228,26 @@ export function openStore(filename) {
       let title = 'New card';
       for (let suffix = 2; exists.get(title); suffix++) title = 'New card ' + suffix;
       return insertCard({ type: 'Plan', title, text: '' });
+    });
+  }
+
+  function createReport({ title, text, stageId = null }) {
+    return transaction(() => {
+      if (stageId !== null && !db.prepare('SELECT 1 FROM stages WHERE id = ?').get(stageId)) {
+        throw new InputError('Stage not found.', 404);
+      }
+      const base = validateCard({ type: 'Article', title, text }).title;
+      const exists = db.prepare('SELECT 1 FROM cards WHERE title = ?');
+      for (let suffix = 2; exists.get(title); suffix++) {
+        const ending = ' (' + suffix + ')';
+        title = base.slice(0, 160 - ending.length) + ending;
+      }
+      const id = insertCard({ type: 'Article', title, text });
+      if (stageId !== null) {
+        const { position } = db.prepare('SELECT coalesce(max(position), -1) + 1 AS position FROM stage_cards WHERE stage_id = ?').get(stageId);
+        db.prepare('INSERT INTO stage_cards (stage_id, card_id, position) VALUES (?, ?, ?)').run(stageId, id, position);
+      }
+      return { id, title, type: 'Article', stageId };
     });
   }
 
@@ -360,22 +420,22 @@ export function openStore(filename) {
     selectCards([id], selected ? 'add' : 'remove');
   }
 
-  function selectCards(ids, mode, chunkId = null) {
+  function selectCards(ids, mode, stageId = null) {
     if (!Array.isArray(ids) || !ids.every(id => Number.isSafeInteger(id) && id > 0) ||
         !['replace', 'add', 'remove'].includes(mode)) throw new InputError('Invalid card selection.');
     transaction(() => {
-      if (chunkId !== null) {
-        if (!Number.isSafeInteger(chunkId) || chunkId < 1) throw new InputError('Invalid chunk number.');
-        if (!db.prepare('SELECT 1 FROM chunks WHERE id = ?').get(chunkId)) throw new InputError('Chunk not found.', 404);
+      if (stageId !== null) {
+        if (!Number.isSafeInteger(stageId) || stageId < 1) throw new InputError('Invalid stage number.');
+        if (!db.prepare('SELECT 1 FROM stages WHERE id = ?').get(stageId)) throw new InputError('Stage not found.', 404);
         for (const id of new Set(ids)) {
           getCard(id, true);
-          if (!db.prepare('SELECT 1 FROM chunk_cards WHERE chunk_id = ? AND card_id = ?').get(chunkId, id)) {
-            throw new InputError('Card not found in chunk.', 404);
+          if (!db.prepare('SELECT 1 FROM stage_cards WHERE stage_id = ? AND card_id = ?').get(stageId, id)) {
+            throw new InputError('Card not found in stage.', 404);
           }
         }
-        if (mode === 'replace') db.prepare('UPDATE chunk_cards SET selected = 0 WHERE chunk_id = ?').run(chunkId);
-        const update = db.prepare('UPDATE chunk_cards SET selected = ? WHERE chunk_id = ? AND card_id = ?');
-        for (const id of new Set(ids)) update.run(Number(mode !== 'remove'), chunkId, id);
+        if (mode === 'replace') db.prepare('UPDATE stage_cards SET selected = 0 WHERE stage_id = ?').run(stageId);
+        const update = db.prepare('UPDATE stage_cards SET selected = ? WHERE stage_id = ? AND card_id = ?');
+        for (const id of new Set(ids)) update.run(Number(mode !== 'remove'), stageId, id);
         return;
       }
       if (mode === 'replace') db.exec('UPDATE cards SET selected = 0 WHERE selected = 1');
@@ -392,7 +452,7 @@ export function openStore(filename) {
     return transaction(() => {
       const cards = db.prepare(`SELECT cards.id, cards.cell FROM cards
         LEFT JOIN staging_order ON staging_order.card_id = cards.id
-        WHERE cards.archived = 0 AND (cards.selected = 1 OR cards.id IN (SELECT card_id FROM chunk_cards WHERE selected = 1)) AND cards.cell IS NOT ?
+        WHERE cards.archived = 0 AND (cards.selected = 1 OR cards.id IN (SELECT card_id FROM stage_cards WHERE selected = 1)) AND cards.cell IS NOT ?
         ORDER BY cards.cell, cards.position, staging_order.position IS NULL, staging_order.position, cards.id`
       ).all(cell);
       if (!cards.length) return 0;
@@ -409,7 +469,7 @@ export function openStore(filename) {
   }
 
   function archiveCard(id) {
-    db.prepare('UPDATE chunk_cards SET selected = 0 WHERE card_id = ?').run(id);
+    db.prepare('UPDATE stage_cards SET selected = 0 WHERE card_id = ?').run(id);
     db.prepare('DELETE FROM staging_order WHERE card_id = ?').run(id);
     db.prepare('UPDATE cards SET archived = 1, selected = 0, cell = NULL, position = NULL WHERE id = ?').run(id);
   }
@@ -549,7 +609,7 @@ export function openStore(filename) {
   }
 
   return {
-    snapshot, addToChunk, createBlankCard, renameCard, saveCard, importCards, moveCard, moveSelected, selectCard, selectCards,
+    snapshot, exportSource, addToStage, createBlankCard, createReport, renameCard, saveCard, importCards, moveCard, moveSelected, selectCard, selectCards,
     setArchived, archiveChecked,
     addImage, getImage, backfillLinkedImage, removeImage, receiptMarkdown, exportSelected, close: () => db.close(),
   };

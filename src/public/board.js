@@ -121,7 +121,7 @@ function keepBoardScroll(update) {
   return result;
 }
 
-function createCard(card, relations, images, chunkId = null) {
+function createCard(card, relations, images, stageId = null) {
   const node = element('article', undefined, 'card');
   node.id = 'card-' + card.id;
   node.tabIndex = -1;
@@ -158,7 +158,7 @@ function createCard(card, relations, images, chunkId = null) {
     const selected = selection.checked;
     run(async () => {
       try {
-        await api('cards/selection', 'POST', { ids: [card.id], mode: selected ? 'add' : 'remove', chunkId });
+        await api('cards/selection', 'POST', { ids: [card.id], mode: selected ? 'add' : 'remove', stageId });
       } finally {
         await refresh();
       }
@@ -360,8 +360,8 @@ function renderBoard() {
     placeCardNodes(cell, cards);
   });
   const count = selectedIds().size;
-  byId('move-selected-chunk').disabled = count === 0;
-  renderChunks();
+  byId('move-selected-stage').disabled = count === 0;
+  renderStages();
   byId('archive-checked').disabled = count === 0;
   byId('export').disabled = count === 0;
   byId('export').textContent = count ? 'Export selected (' + count + ')' : 'Export selected';
@@ -369,26 +369,26 @@ function renderBoard() {
 
 function selectedIds() {
   const ids = new Set(state.cards.filter(card => card.selected && !card.archived).map(card => card.id));
-  for (const chunk of state.chunks ?? []) {
-    for (const id of chunk.selectedCardIds) if (!cardsById.get(id)?.archived) ids.add(id);
+  for (const stage of state.stages ?? []) {
+    for (const id of stage.selectedCardIds) if (!cardsById.get(id)?.archived) ids.add(id);
   }
   return ids;
 }
 
-function renderChunks() {
-  const container = byId('chunks');
+function renderStages() {
+  const container = byId('stages');
   for (const preview of container.querySelectorAll('.card-preview')) previewObserver.unobserve(preview);
-  container.replaceChildren(...(state.chunks ?? []).map(chunk => {
-    const box = element('section', undefined, 'chunk');
-    box.dataset.label = 'Chunk ' + chunk.id;
-    box.dataset.chunkId = chunk.id;
-    box.setAttribute('aria-label', 'Chunk ' + chunk.id);
-    for (const id of chunk.cardIds) {
+  container.replaceChildren(...(state.stages ?? []).map(stage => {
+    const box = element('section', undefined, 'stage');
+    box.dataset.label = 'Stage ' + stage.id;
+    box.dataset.stageId = stage.id;
+    box.setAttribute('aria-label', 'Stage ' + stage.id);
+    for (const id of stage.cardIds) {
       const entry = renderedCards.get(id);
       if (!entry) continue;
       const images = state.images.filter(image => image.card_id === id);
-      const node = createCard({ ...entry.card, selected: chunk.selectedCardIds.includes(id) }, entry.relations, images, chunk.id);
-      node.id = 'chunk-' + chunk.id + '-card-' + id;
+      const node = createCard({ ...entry.card, selected: stage.selectedCardIds.includes(id) }, entry.relations, images, stage.id);
+      node.id = 'stage-' + stage.id + '-card-' + id;
       box.append(node);
       const preview = node.querySelector('.card-preview');
       if (preview) previewObserver.observe(preview);
@@ -410,7 +410,7 @@ function renderChunks() {
       box.classList.remove('drop-target');
       const id = draggedCard;
       run(async () => {
-        await api('chunks', 'POST', { chunkId: chunk.id, ids: [id] });
+        await api('stages', 'POST', { stageId: stage.id, ids: [id] });
         await refresh();
       });
     });
@@ -493,12 +493,12 @@ function previewSelection(node, selected) {
 
 boardLayout.addEventListener('pointerdown', event => {
   if (!event.isPrimary || event.button !== 0 || marquee ||
-      !event.target.closest('.cell, #staging, #board, .chunk') ||
+      !event.target.closest('.cell, #staging, #board, .stage') ||
       event.target.closest('.card, button, a, input')) return;
   const origin = boardOrigin();
   marquee = {
     pointerId: event.pointerId,
-    chunkId: event.target.closest('.chunk') ? Number(event.target.closest('.chunk').dataset.chunkId) : null,
+    stageId: event.target.closest('.stage') ? Number(event.target.closest('.stage').dataset.stageId) : null,
     startX: event.clientX - origin.x,
     startY: event.clientY - origin.y,
     x: event.clientX,
@@ -510,12 +510,12 @@ boardLayout.addEventListener('pointerdown', event => {
   event.preventDefault();
 });
 
-function selectionEntries(chunkId) {
-  if (chunkId === null) return [...renderedCards.values()];
-  const chunk = state.chunks.find(chunk => chunk.id === chunkId);
-  return [...byId('chunks').querySelectorAll('[data-chunk-id="' + chunkId + '"] .card')].map(node => {
+function selectionEntries(stageId) {
+  if (stageId === null) return [...renderedCards.values()];
+  const stage = state.stages.find(stage => stage.id === stageId);
+  return [...byId('stages').querySelectorAll('[data-stage-id="' + stageId + '"] .card')].map(node => {
     const id = Number(node.dataset.cardId);
-    return { node, card: { ...cardsById.get(id), selected: chunk.selectedCardIds.includes(id) } };
+    return { node, card: { ...cardsById.get(id), selected: stage.selectedCardIds.includes(id) } };
   });
 }
 
@@ -539,7 +539,7 @@ function updateMarquee() {
   const hits = new Set();
   let first;
   let firstEntry = Infinity;
-  for (const { card, node } of selectionEntries(marquee.chunkId)) {
+  for (const { card, node } of selectionEntries(marquee.stageId)) {
     if (node.hidden) continue;
     const bounds = node.getBoundingClientRect();
     if (bounds.left >= left + width || bounds.right <= left ||
@@ -559,7 +559,7 @@ function updateMarquee() {
   }
   if (first) marquee.mode = first.selected ? 'remove' : 'add';
   marquee.ids = [...hits];
-  for (const { card, node } of selectionEntries(marquee.chunkId)) {
+  for (const { card, node } of selectionEntries(marquee.stageId)) {
     const selected = hits.has(card.id) ? marquee.mode !== 'remove' :
       marquee.mode !== 'replace' && Boolean(card.selected);
     previewSelection(node, selected);
@@ -575,15 +575,15 @@ function trackMarquee(event) {
 
 function finishMarquee(event) {
   if (event.pointerId !== marquee?.pointerId) return;
-  const { ids, mode, chunkId } = marquee;
+  const { ids, mode, stageId } = marquee;
   const save = event.type === 'pointerup' && !selectionRectangle.hidden &&
     (mode === 'replace' || ids.length > 0);
   marquee = null;
   selectionRectangle.hidden = true;
-  for (const { card, node } of selectionEntries(chunkId)) previewSelection(node, Boolean(card.selected));
+  for (const { card, node } of selectionEntries(stageId)) previewSelection(node, Boolean(card.selected));
   if (save) run(async () => {
     try {
-      await api('cards/selection', 'POST', { ids, mode, chunkId });
+      await api('cards/selection', 'POST', { ids, mode, stageId });
     } finally {
       await refresh();
     }
@@ -610,8 +610,8 @@ const archiveSelectedItems = button('Archive selected', () => {
   archiveSelected();
 });
 cardMenu.append(moveItem, moveSelectedItems,
-  button('Move item to chunk', () => moveToChunk(menuCardId)),
-  button('Move all selected items to chunk', () => moveToChunk()), archiveSelectedItems);
+  button('Move item to stage', () => moveToStage(menuCardId)),
+  button('Move all selected items to stage', () => moveToStage()), archiveSelectedItems);
 document.body.append(cardMenu);
 
 boardLayout.addEventListener('contextmenu', event => {
@@ -629,23 +629,23 @@ boardLayout.addEventListener('contextmenu', event => {
   moveItem.focus({ preventScroll: true });
 });
 
-byId('move-selected-chunk').addEventListener('click', () => moveToChunk());
+byId('move-selected-stage').addEventListener('click', () => moveToStage());
 
-function moveToChunk(id) {
+function moveToStage(id) {
   cardMenu.hidePopover();
-  const numbers = (state.chunks ?? []).map(chunk => chunk.id);
-  const answer = window.prompt('Enter a chunk number' + (numbers.length ? ' (' + numbers.join(', ') + ')' : '') +
-    ', or leave blank to create a new chunk.');
+  const numbers = (state.stages ?? []).map(stage => stage.id);
+  const answer = window.prompt('Enter a stage number' + (numbers.length ? ' (' + numbers.join(', ') + ')' : '') +
+    ', or leave blank to create a new stage.');
   if (answer === null) return;
-  const chunkId = answer.trim() === '' ? null : Number(answer);
-  if (chunkId !== null && (!/^\d+$/.test(answer.trim()) || !numbers.includes(chunkId))) {
-    report(status, 'Enter an existing chunk number or leave blank for a new chunk.', true);
+  const stageId = answer.trim() === '' ? null : Number(answer);
+  if (stageId !== null && (!/^\d+$/.test(answer.trim()) || !numbers.includes(stageId))) {
+    report(status, 'Enter an existing stage number or leave blank for a new stage.', true);
     return;
   }
   run(async () => {
-    const result = await api('chunks', 'POST', { chunkId, ...(id === undefined ? {} : { ids: [id] }) });
+    const result = await api('stages', 'POST', { stageId, ...(id === undefined ? {} : { ids: [id] }) });
     await refresh();
-    report(status, 'Cards added to chunk ' + result.id + '.');
+    report(status, 'Cards added to stage ' + result.id + '.');
   });
 }
 

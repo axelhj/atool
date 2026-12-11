@@ -149,82 +149,82 @@ test('exports colliding titles and multiple attachments without overwriting file
   }
 });
 
-test('persists shared chunk membership without moving or copying cards and validates changes atomically', async t => {
+test('persists shared stage membership without moving or copying cards and validates changes atomically', async t => {
   const { request, restart, raw } = await fixture(t);
   const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
   const a = (await post('cards/quick-add', {}, 201)).id;
   const b = (await post('cards/quick-add', {}, 201)).id;
   await post('cards/' + a + '/move', { cell: 8 });
   await post('cards/selection', { ids: [a, b], mode: 'replace' });
-  assert.deepEqual(await post('chunks', { chunkId: null }, 201), { id: 1, count: 2 });
-  assert.deepEqual(await post('chunks', { chunkId: null, ids: [a] }, 201), { id: 2, count: 1 });
-  assert.deepEqual(await post('chunks', { chunkId: 2, ids: [b, a, b] }), { id: 2, count: 1 });
+  assert.deepEqual(await post('stages', { stageId: null }, 201), { id: 1, count: 2 });
+  assert.deepEqual(await post('stages', { stageId: null, ids: [a] }, 201), { id: 2, count: 1 });
+  assert.deepEqual(await post('stages', { stageId: 2, ids: [b, a, b] }), { id: 2, count: 1 });
   await request('cards/' + a + '/title', { method: 'PATCH', body: { title: 'Shared card' } });
   await restart();
   let state = await request('state');
-  assert.deepEqual(state.chunks, [{ id: 1, cardIds: [b, a], selectedCardIds: [] }, { id: 2, cardIds: [a, b], selectedCardIds: [] }]);
+  assert.deepEqual(state.stages, [{ id: 1, cardIds: [b, a], selectedCardIds: [] }, { id: 2, cardIds: [a, b], selectedCardIds: [] }]);
   assert.equal(state.cards.length, 2);
   assert.equal(state.cards.find(card => card.id === a).cell, 8);
   assert.equal(state.cards.find(card => card.id === a).title, 'Shared card');
-  await post('chunks', { chunkId: null, ids: [a, 99999] }, 404);
-  await post('chunks', { chunkId: 99999, ids: [a] }, 404);
-  await post('chunks', { chunkId: '1', ids: [a] }, 400);
-  await post('chunks', { ids: [a] }, 400);
-  await post('chunks', { chunkId: null, ids: [] }, 400);
+  await post('stages', { stageId: null, ids: [a, 99999] }, 404);
+  await post('stages', { stageId: 99999, ids: [a] }, 404);
+  await post('stages', { stageId: '1', ids: [a] }, 400);
+  await post('stages', { ids: [a] }, 400);
+  await post('stages', { stageId: null, ids: [] }, 400);
   await post('cards/' + a + '/archive', { archived: true });
-  await post('chunks', { chunkId: 1, ids: [a] }, 404);
+  await post('stages', { stageId: 1, ids: [a] }, 404);
   await post('cards/' + a + '/archive', { archived: false });
   state = await request('state');
-  assert.deepEqual(state.chunks, [{ id: 1, cardIds: [b, a], selectedCardIds: [] }, { id: 2, cardIds: [a, b], selectedCardIds: [] }]);
+  assert.deepEqual(state.stages, [{ id: 1, cardIds: [b, a], selectedCardIds: [] }, { id: 2, cardIds: [a, b], selectedCardIds: [] }]);
   assert.equal((await raw('/render-markdown.js')).status, 200);
 });
 
-test('upgrades chunk storage and persists independent selections with bulk actions deduplicated', async t => {
+test('upgrades stage storage and persists independent selections with bulk actions deduplicated', async t => {
   const { request, restart } = await fixture(t, database => {
     const db = new DatabaseSync(database);
-    db.exec(`CREATE TABLE chunks (id INTEGER PRIMARY KEY AUTOINCREMENT) STRICT;
-      CREATE TABLE chunk_cards (
-        chunk_id INTEGER NOT NULL REFERENCES chunks(id),
+    db.exec(`CREATE TABLE stages (id INTEGER PRIMARY KEY AUTOINCREMENT) STRICT;
+      CREATE TABLE stage_cards (
+        stage_id INTEGER NOT NULL REFERENCES stages(id),
         card_id INTEGER NOT NULL REFERENCES cards(id),
         position INTEGER NOT NULL,
-        PRIMARY KEY (chunk_id, card_id)
+        PRIMARY KEY (stage_id, card_id)
       ) STRICT;
-      INSERT INTO chunks DEFAULT VALUES;`);
+      INSERT INTO stages DEFAULT VALUES;`);
     db.close();
   });
   const post = (path, body, expected) => request(path, { method: 'POST', body, expected });
   const a = (await post('cards/quick-add', {}, 201)).id;
   const b = (await post('cards/quick-add', {}, 201)).id;
-  await post('chunks', { chunkId: 1, ids: [a, b] });
-  await post('chunks', { chunkId: null, ids: [a] }, 201);
-  const select = (chunkId, ids, mode = 'replace', expected = 200) => post('cards/selection', { chunkId, ids, mode }, expected);
+  await post('stages', { stageId: 1, ids: [a, b] });
+  await post('stages', { stageId: null, ids: [a] }, 201);
+  const select = (stageId, ids, mode = 'replace', expected = 200) => post('cards/selection', { stageId, ids, mode }, expected);
   await select(null, [a]);
   let state = await request('state');
-  assert.deepEqual(state.chunks.map(chunk => chunk.selectedCardIds), [[], []]);
+  assert.deepEqual(state.stages.map(stage => stage.selectedCardIds), [[], []]);
   await select(1, [a]);
   await select(null, []);
   await restart();
   state = await request('state');
   assert.ok(state.cards.every(card => !card.selected));
-  assert.deepEqual(state.chunks.map(chunk => chunk.selectedCardIds), [[a], []]);
+  assert.deepEqual(state.stages.map(stage => stage.selectedCardIds), [[a], []]);
   await select(2, [a]);
   await select(1, [b], 'add');
   await select(1, [a], 'remove');
   state = await request('state');
-  assert.deepEqual(state.chunks.map(chunk => chunk.selectedCardIds), [[b], [a]]);
+  assert.deepEqual(state.stages.map(stage => stage.selectedCardIds), [[b], [a]]);
   await select(2, [b], 'replace', 404);
   await select(999, [], 'replace', 404);
   await select('1', [], 'replace', 400);
-  assert.deepEqual((await request('state')).chunks, state.chunks);
+  assert.deepEqual((await request('state')).stages, state.stages);
   await select(1, [a]);
   const exported = await post('export', {}, 201);
   assert.equal(exported.count, 1);
   assert.deepEqual(await post('cards/move-selected', { cell: 4 }), { count: 1 });
   assert.equal((await request('state')).cards.find(card => card.id === a).cell, 4);
-  assert.deepEqual(await post('chunks', { chunkId: null }, 201), { id: 3, count: 1 });
+  assert.deepEqual(await post('stages', { stageId: null }, 201), { id: 3, count: 1 });
   assert.deepEqual(await post('archive-checked'), { count: 1 });
   state = await request('state');
-  assert.ok(state.chunks.every(chunk => !chunk.selectedCardIds.length));
+  assert.ok(state.stages.every(stage => !stage.selectedCardIds.length));
   assert.equal(state.cards.find(card => card.id === a).archived, 1);
 });
 
@@ -237,8 +237,8 @@ test('links the Help page and shows a valid annotated Markdown example in the re
   const help = await raw('/help');
   assert.equal(help.status, 200);
   const guide = [...(await help.text()).matchAll(/<p>(.*?)<\/p>/g)].map(match => match[1]).join(' ');
-  assert.match(guide, /Move all selected items to chunk/);
-  assert.match(guide, /Archived cards disappear from chunks until restored/);
+  assert.match(guide, /Move all selected items to stage/);
+  assert.match(guide, /Archived cards disappear from stages until restored/);
 });
 
 test('quick-add assigns unique staged titles and inline rename persists without changing card content', async t => {

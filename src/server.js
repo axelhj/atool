@@ -29,18 +29,18 @@ async function readJson(request) {
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
     throw new InputError('Expected an application/json body.', 415);
   }
-  const chunks = [];
+  const stages = [];
   let size = 0;
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-    size += chunk.length;
+  for await (const stage of request.iterator({ destroyOnReturn: false })) {
+    size += stage.length;
     if (size > 16 * 1024 * 1024) {
       request.resume();
       throw new InputError('Request exceeds 16 MiB.', 413);
     }
-    chunks.push(chunk);
+    stages.push(stage);
   }
   try {
-    const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(stages)));
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
     return data;
   } catch {
@@ -116,16 +116,16 @@ export function createApp({
         return json({ id: store.createBlankCard() }, 201);
       }
       if (method === 'POST' && path === '/api/cards/selection') {
-        const { ids, mode, chunkId } = await readJson(request);
-        store.selectCards(ids, mode, chunkId);
+        const { ids, mode, stageId } = await readJson(request);
+        store.selectCards(ids, mode, stageId);
         return json({ ok: true });
       }
       if (method === 'POST' && path === '/api/cards/move-selected') {
         return json({ count: store.moveSelected((await readJson(request)).cell) });
       }
-      if (method === 'POST' && path === '/api/chunks') {
-        const { chunkId, ids } = await readJson(request);
-        return json(store.addToChunk(chunkId, ids), chunkId === null ? 201 : 200);
+      if (method === 'POST' && path === '/api/stages') {
+        const { stageId, ids } = await readJson(request);
+        return json(store.addToStage(stageId, ids), stageId === null ? 201 : 200);
       }
       if (method === 'POST' && path === '/api/import') {
         return json(store.importCards((await readJson(request)).files, imageDirectory));

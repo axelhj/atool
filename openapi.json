@@ -1,0 +1,743 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Atool localhost export API",
+    "version": "1.0.0",
+    "description": "Dedicated loopback listener, separate from frontend routes. Requests and their URL/body parameters are logged to data/localhost-api.jsonl; response data is never logged. Only same-listener browser origins are accepted. PNG is the application's currently supported image format."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:3211"
+    }
+  ],
+  "paths": {
+    "/exports": {
+      "get": {
+        "operationId": "exportStage",
+        "summary": "Export an active stage as HTML",
+        "description": "Creates a fresh persistent export of every active card in the required stage, ordered by stage membership. Returns an unstyled HTML document containing one pre element per card with escaped structured Markdown inside. Markdown image destinations point to this listener using the new export ID. The ID and SHA-256 content hash appear in response headers and the page. Hashing uses in-memory content before export files are written; revision tracking refreshes cached source data after database changes. Identical content retains its hash while every invocation receives a unique ID.",
+        "parameters": [
+          {
+            "name": "stageId",
+            "in": "query",
+            "required": true,
+            "description": "Required existing stage ID. Omission is an error.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "New persistent export, including an escaped Markdown pre element per matching card.",
+            "headers": {
+              "X-Export-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "X-Content-Hash": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "RFC 9457 Problem Details with actionable errors containing pointer and detail. Status 400: malformed or empty JSON, invalid UTF-8. 422: invalid fields or conflicting targets. 404: missing target. 415: unsupported media type. 413: body above 1 MiB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/exports/search": {
+      "post": {
+        "operationId": "searchExport",
+        "summary": "Export cards matching substring filters",
+        "description": "Creates the same persistent HTML export as the stage export endpoint, restricted to matching active cards in the required stage. Search strings are lowercased and split on whitespace without stemming. Every search token must occur as a substring in the card title or body; anySearch requires at least one of its tokens to occur. When both strings contain tokens, both conditions must pass. An absent or empty cardType array permits every type. Matching preserves stage order, and zero matches still creates an empty export with a fresh ID and content hash.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "stageId"
+                ],
+                "properties": {
+                  "stageId": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "search": {
+                    "type": "string"
+                  },
+                  "anySearch": {
+                    "type": "string"
+                  },
+                  "filter": {
+                    "type": "object",
+                    "properties": {
+                      "cardType": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "Plan",
+                            "Plan step",
+                            "Policy",
+                            "Issue",
+                            "Article"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "New persistent export, including an escaped Markdown pre element per matching card.",
+            "headers": {
+              "X-Export-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "X-Content-Hash": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "RFC 9457 Problem Details with actionable errors containing pointer and detail. Status 400: malformed or empty JSON, invalid UTF-8. 422: invalid fields or conflicting targets. 404: missing target. 415: unsupported media type. 413: body above 1 MiB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/exports/{exportId}": {
+      "delete": {
+        "operationId": "archiveExport",
+        "summary": "Delete an export by archiving its snapshot",
+        "description": "Removes the specified export from active API access by moving its complete persistent snapshot into the archived-exports directory in the project root. The operation targets the export ID directly, regardless of whether another export has the same content hash. Other export IDs remain available and their images are unaffected. After success, image requests using this ID return not found, as do repeated deletion attempts. Archived snapshots retain the original ID, hash, card Markdown, and image bytes for manual recovery; this endpoint does not permanently erase those files.",
+        "parameters": [
+          {
+            "name": "exportId",
+            "in": "path",
+            "required": true,
+            "description": "UUID returned by an export request.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Export moved to archived-exports."
+          },
+          "default": {
+            "description": "RFC 9457 Problem Details with actionable errors containing pointer and detail. Status 400: malformed or empty JSON, invalid UTF-8. 422: invalid fields or conflicting targets. 404: missing target. 415: unsupported media type. 413: body above 1 MiB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "summary": "Read this API contract",
+        "description": "Returns the OpenAPI contract for the dedicated localhost listener as a JSON document. The contract describes export creation, substring search, image retrieval, deletion, required parameters, response headers, and error shapes. This endpoint belongs to the separate API process and does not expose the frontend application or its routes. Like other requests, accessing the contract records request inputs in the JSON Lines request log without recording the returned document. Clients can use this contract to construct requests against the listener's configured localhost port.",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "RFC 9457 Problem Details with actionable errors containing pointer and detail. Status 400: malformed or empty JSON, invalid UTF-8. 422: invalid fields or conflicting targets. 404: missing target. 415: unsupported media type. 413: body above 1 MiB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stages/{stageId}/images": {
+      "get": {
+        "operationId": "stageImage",
+        "summary": "Read a live stage image",
+        "description": "Returns the original PNG attachment bytes for an active card belonging to the specified live stage. The exact card title and numeric attachment ID together identify the image; both query parameters are required. The stage must exist and the attachment must belong to that card within the stage. This route reads current content, so edits, renames, archival, and attachment removal can change availability. The response uses image/png rather than JSON or HTML. Use the export image route when links must continue to represent a particular exported snapshot.",
+        "parameters": [
+          {
+            "name": "stageId",
+            "in": "path",
+            "required": true,
+            "description": "Existing stage ID or active export UUID.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "cardTitle",
+            "in": "query",
+            "required": true,
+            "description": "Exact, case-sensitive card title; URL encode this value.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "image",
+            "in": "query",
+            "required": true,
+            "description": "Persistent attachment ID used as the image discriminator.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Original PNG bytes.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "RFC 9457 Problem Details with actionable errors containing pointer and detail. Status 400: malformed or empty JSON, invalid UTF-8. 422: invalid fields or conflicting targets. 404: missing target. 415: unsupported media type. 413: body above 1 MiB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/exports/{exportId}/images": {
+      "get": {
+        "operationId": "exportImage",
+        "summary": "Read a snapshot export image",
+        "description": "Returns original PNG attachment bytes captured in a particular persistent export. The exact card title and numeric attachment ID must identify an image included in that export, preventing access to unrelated attachments through this route. Export HTML uses these URLs so images remain stable after the source card is edited, renamed, archived, or loses an attachment. Stored snapshots survive API restarts. The response has image/png content type. Deleting the export moves its snapshot to archived-exports and makes these image URLs unavailable, even when another export has identical content.",
+        "parameters": [
+          {
+            "name": "exportId",
+            "in": "path",
+            "required": true,
+            "description": "Existing stage ID or active export UUID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cardTitle",
+            "in": "query",
+            "required": true,
+            "description": "Exact, case-sensitive card title; URL encode this value.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "image",
+            "in": "query",
+            "required": true,
+            "description": "Persistent attachment ID used as the image discriminator.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Original PNG bytes.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "RFC 9457 Problem Details with actionable errors containing pointer and detail. Status 400: malformed or empty JSON, invalid UTF-8. 422: invalid fields or conflicting targets. 404: missing target. 415: unsupported media type. 413: body above 1 MiB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reports": {
+      "post": {
+        "operationId": "createReport",
+        "summary": "Create an Article work report",
+        "description": "Creates an Article card from a plain text body or a JSON description. Without a target, the new card appears in staging. JSON may supply a stage ID, an export UUID, or both when they identify the same stage. Export targeting resolves the original stage from the saved export. The title defaults to Summary: # Work report; duplicate titles receive a numeric suffix. Resolved stage and export IDs are appended to the report body as text. No schema changes or named relations are needed. Invalid requests return Problem Details with field-level errors and create no card.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "description": "UTF-8 text or JSON. All supplied targets must agree. Unknown fields are rejected. Export IDs are UUID strings, not numbers.",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200000
+              }
+            },
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "description"
+                ],
+                "properties": {
+                  "description": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200000,
+                    "description": "Non-whitespace body; 200,000 character limit includes appended context."
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160,
+                    "description": "Single-line valid card title. Defaults to Summary: # Work report. Duplicate titles get numeric suffixes."
+                  },
+                  "stageId": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "stagedId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "deprecated": true,
+                    "description": "Alias for stageId. Both must agree."
+                  },
+                  "exportId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "New Article card, atomically added to the target stage when specified. Untargeted cards appear only in staging.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "title",
+                    "type",
+                    "stageId",
+                    "exportId"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "Article"
+                    },
+                    "stageId": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "exportId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "RFC 9457 Problem Details with actionable errors containing pointer and detail. Status 400: malformed or empty JSON, invalid UTF-8. 422: invalid fields or conflicting targets. 404: missing target. 415: unsupported media type. 413: body above 1 MiB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stages/{stageId}/reports": {
+      "post": {
+        "operationId": "createStageReport",
+        "summary": "Create an Article work report",
+        "description": "Creates an Article report and appends it to the specified existing stage, preserving existing card order. Accepts UTF-8 plain text or JSON containing description and an optional title. The route supplies the target; any body stage ID must agree, and any export UUID must resolve to this same stage. The resolved stage ID and optional export ID are appended to the body. The card has no board cell. Card insertion and stage membership are committed atomically. Duplicate titles receive numeric suffixes, while malformed bodies, invalid fields, and conflicting or missing targets produce actionable Problem Details responses.",
+        "parameters": [
+          {
+            "name": "stageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "UTF-8 text or JSON. All supplied targets must agree. Unknown fields are rejected. Export IDs are UUID strings, not numbers.",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200000
+              }
+            },
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "description"
+                ],
+                "properties": {
+                  "description": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200000,
+                    "description": "Non-whitespace body; 200,000 character limit includes appended context."
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160,
+                    "description": "Single-line valid card title. Defaults to Summary: # Work report. Duplicate titles get numeric suffixes."
+                  },
+                  "stageId": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "stagedId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "deprecated": true,
+                    "description": "Alias for stageId. Both must agree."
+                  },
+                  "exportId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "New Article card, atomically added to the target stage when specified. Untargeted cards appear only in staging.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "title",
+                    "type",
+                    "stageId",
+                    "exportId"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "Article"
+                    },
+                    "stageId": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "exportId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "RFC 9457 Problem Details with actionable errors containing pointer and detail. Status 400: malformed or empty JSON, invalid UTF-8. 422: invalid fields or conflicting targets. 404: missing target. 415: unsupported media type. 413: body above 1 MiB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stages/export/{exportId}/reports": {
+      "post": {
+        "operationId": "createExportReport",
+        "summary": "Create an Article work report",
+        "description": "Creates an Article report in the original stage associated with the specified active export UUID. Accepts plain text or a JSON description with an optional title. The saved export remains unchanged; only the live stage gains the report. Both the resolved stage ID and export UUID are appended to the body. Any target supplied in JSON must agree with the route and original stage. Deleted or unknown exports are rejected. Duplicate card titles receive numeric suffixes. Validation and target resolution finish before atomic card creation, so rejected requests leave no orphan cards or partial stage membership.",
+        "parameters": [
+          {
+            "name": "exportId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "UTF-8 text or JSON. All supplied targets must agree. Unknown fields are rejected. Export IDs are UUID strings, not numbers.",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200000
+              }
+            },
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "description"
+                ],
+                "properties": {
+                  "description": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200000,
+                    "description": "Non-whitespace body; 200,000 character limit includes appended context."
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160,
+                    "description": "Single-line valid card title. Defaults to Summary: # Work report. Duplicate titles get numeric suffixes."
+                  },
+                  "stageId": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "stagedId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "deprecated": true,
+                    "description": "Alias for stageId. Both must agree."
+                  },
+                  "exportId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "New Article card, atomically added to the target stage when specified. Untargeted cards appear only in staging.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "title",
+                    "type",
+                    "stageId",
+                    "exportId"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "Article"
+                    },
+                    "stageId": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "exportId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "RFC 9457 Problem Details with actionable errors containing pointer and detail. Status 400: malformed or empty JSON, invalid UTF-8. 422: invalid fields or conflicting targets. 404: missing target. 415: unsupported media type. 413: body above 1 MiB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Problem": {
+        "type": "object",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "instance",
+          "errors"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "format": "uri-reference"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "pointer",
+                "detail"
+              ],
+              "properties": {
+                "pointer": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
