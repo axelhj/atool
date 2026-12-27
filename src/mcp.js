@@ -2,6 +2,27 @@
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
+if (process.argv.slice(2).some(arg => arg === '--help' || arg === '-h')) {
+  console.log(`Atool MCP server (stdio)
+
+  npm run --silent mcp:launch    Start the server
+  npm run mcp:launch -- --help   Show this help and exit
+  node src/mcp.js [-h | --help]  Run directly with Node
+
+Start the board with npm start in another terminal. If you change the
+default port (3210), set PORT to the same value for both processes.
+
+The server waits for JSON-RPC messages on stdin. Use --silent with npm
+so only MCP responses reach stdout. Press Ctrl+C to stop a manual run.
+
+To let an MCP client launch the server, use this Codex configuration
+
+[mcp_servers.atool]
+command = "node"
+args = [${JSON.stringify(process.argv[1])}]`);
+  process.exit(0);
+}
+
 const port = Number(process.env.PORT ?? 3210);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid Atool PORT.');
 const origin = 'http://127.0.0.1:' + port;

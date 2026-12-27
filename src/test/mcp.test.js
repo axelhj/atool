@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -9,6 +9,19 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../server.js';
 import { openStore } from '../storage.js';
+
+const entry = fileURLToPath(new URL('../mcp.js', import.meta.url));
+
+test('MCP help prints local launch instructions without starting the server', () => {
+  for (const flag of ['--help', '-h']) {
+    const help = execFileSync(process.execPath, [entry, flag], {
+      encoding: 'utf8', env: { ...process.env, PORT: 'invalid' },
+    });
+    assert.match(help, /npm run --silent mcp:launch/);
+    assert.match(help, /npm start/);
+    assert.ok(help.includes(JSON.stringify(entry)));
+  }
+});
 
 test('stdio MCP client can invoke every /ext operation against an isolated board', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'atool-mcp-'));
@@ -24,7 +37,7 @@ test('stdio MCP client can invoke every /ext operation against an isolated board
     archiveRoot: join(dir, 'archive'), logFile: join(dir, 'log') });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../mcp.js', import.meta.url))],
+  const child = spawn(process.execPath, [entry],
     { env: { ...process.env, PORT: String(server.address().port) } });
   t.after(async () => {
     child.stdin.end();

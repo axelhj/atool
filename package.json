@@ -8,6 +8,7 @@
     "start:watch": "node src/watch.js",
     "start:examples": "node src/watch.js --examples",
     "test": "node --test",
-    "mcp": "node src/mcp.js"
+    "mcp": "node src/mcp.js",
+    "mcp:launch": "node src/mcp.js"
   }
 }

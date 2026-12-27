@@ -65,7 +65,9 @@ command = "node"
 args = ["/absolute/path/to/atool/src/mcp.js"]
 ```
 
-The stdio server uses only the loopback `/ext` endpoints. Run `npm run --silent mcp` to start it from the project directory. Tool arguments follow the bundled `openapi.json` contract.
+Run `npm run mcp:launch -- --help` for usage and a Codex configuration with local paths. Start the server with `npm run --silent mcp:launch` (alias `npm run --silent mcp`). The server waits for an MCP client on stdin. The `--silent` flag keeps npm's banner off the protocol stream.
+
+The stdio server uses only the loopback `/ext` endpoints. Tool arguments follow the bundled `openapi.json` contract.
 
 | Tools | Result |
 | --- | --- |
