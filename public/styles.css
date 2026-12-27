@@ -117,6 +117,7 @@ button.primary { color: white; background: var(--blue); border-color: var(--blue
 .file-button input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 main { padding: .75rem 1rem 1rem; }
 #status { margin: 0 0 .75rem; overflow-wrap: anywhere; }
+#status:not(:empty) { position: sticky; z-index: 1; background: white; padding-block: .3rem; }
 #status:empty { margin: 0; }
 .error { color: #9c2323; }
 .board-scroll {
@@ -324,6 +325,12 @@ dialog {
   width: min(35rem, calc(100vw - 2rem));
   overflow: auto;
 }
+#export-dialog { overflow-wrap: anywhere; }
+#export-path, #export-status { white-space: pre-wrap; margin-block: .6rem; }
+#export-path { font-weight: 600; }
+#export-custom label { display: block; margin-top: .75rem; }
+#export-custom p { color: var(--muted); font-size: .9rem; }
+#export-default { margin-top: .4rem; }
 dialog::backdrop { background: rgb(0 0 0 / 24%); }
 #card-viewer { width: min(52rem, calc(100vw - 2rem)); overflow-wrap: anywhere; }
 #card-viewer .dialog-header { align-items: flex-start; }

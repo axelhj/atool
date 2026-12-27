@@ -4,13 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { InputError, inline, parseMarkdown } from './markdown.js';
 import { linkedPngPaths } from './png-links.js';
 import { LINKED_PNG_LIMIT } from './png.js';
-import { copyLinkedPng } from './project-images.js';
 import { openStore } from './storage.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const docs = realpathSync(process.argv[2] ?? join(root, '..', 'claudium', 'docs'));
 const database = resolve(process.argv[3] ?? join(root, 'data', 'atool.sqlite'));
-const imageDirectory = resolve(process.argv[4] ?? join(root, 'images'));
+const imageDirectory = resolve(process.argv[4] ?? join(dirname(database), 'images'));
 if (!existsSync(database)) throw new Error('Database does not exist: ' + database);
 
 const sourceFolders = new Map();
@@ -41,7 +40,7 @@ function findImage(title, path) {
   return [...matches][0];
 }
 
-const store = openStore(database);
+const store = openStore(database, imageDirectory);
 let added = 0;
 let existing = 0;
 let failed = 0;
@@ -52,7 +51,7 @@ try {
         const file = findImage(card.title, path);
         if (statSync(file).size > LINKED_PNG_LIMIT) throw new Error('PNG exceeds 10 MiB');
         const name = inline(path.split('/').at(-1), 'PNG filename', 220);
-        const { bytes } = copyLinkedPng(imageDirectory, readFileSync(file, 'base64'));
+        const bytes = readFileSync(file);
         if (store.backfillLinkedImage(card.id, name, bytes)) added++;
         else existing++;
       } catch (error) {

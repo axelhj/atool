@@ -1,10 +1,13 @@
 import { createServer } from 'node:http';
-import { mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './markdown.js';
 import { openStore } from './storage.js';
-import { copyLinkedPng } from './project-images.js';
+import { LINKED_PNG_LIMIT, validatePng } from './png.js';
+import { saveImage } from './project-images.js';
+import { chooseFolder, folderExports } from './export-folder.js';
 import { createAgentApi } from './localhost-api.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -53,14 +56,16 @@ async function readJson(request) {
 export function createApp({
   database = join(root, 'data', 'atool.sqlite'),
   exportRoot = join(root, 'exports'),
-  imageDirectory = join(root, 'images'),
+  imageDirectory = join(dirname(database), 'images'),
   agentExportRoot = join(exportRoot, 'localhost'),
   archiveRoot = join(root, 'archived-exports'),
   logFile = join(root, 'data/localhost-api.jsonl'),
   examples = false,
+  picker = chooseFolder,
 } = {}) {
   if (database !== ':memory:') mkdirSync(dirname(database), { recursive: true });
-  const store = openStore(database);
+  const store = openStore(database, imageDirectory);
+  let scratch;
   if (examples && !store.snapshot().cards.length) {
     const exampleFiles = ['Plan', 'Plan Step', 'Policy', 'Issue', 'Article'].map(type => {
       const name = 'Example ' + type + '.md';
@@ -73,6 +78,8 @@ export function createApp({
     }
   }
 
+  const folders = folderExports(picker, [join(root, 'src'), join(root, 'public'), join(root, '.git'),
+    join(root, 'data'), imageDirectory, database, agentExportRoot, archiveRoot, logFile].map(path => resolve(path)));
   const agentApi = createAgentApi({ store, exportRoot: agentExportRoot, archiveRoot, logFile });
   const server = createServer(async (request, response) => {
     const requestPath = new URL(request.url, 'http://localhost').pathname;
@@ -140,16 +147,27 @@ export function createApp({
         return json(store.removeFromStage(Number(stageCard[1]), Number(stageCard[2])));
       }
       if (method === 'POST' && path === '/api/import') {
-        return json(store.importCards((await readJson(request)).files, imageDirectory));
+        return json(store.importCards((await readJson(request)).files, scratch));
       }
       if (method === 'POST' && path === '/api/import-image') {
         const { data } = await readJson(request);
-        const { hash } = copyLinkedPng(imageDirectory, data);
+        const bytes = validatePng(data, LINKED_PNG_LIMIT);
+        scratch ??= mkdtempSync(join(tmpdir(), 'atool-uploads-'));
+        const hash = saveImage(scratch, bytes).slice(7, -4);
         return json({ hash }, 201);
       }
-      if (method === 'POST' && path === '/api/export') {
+      if (method === 'POST' && path === '/api/export-folder') {
         await readJson(request);
-        return json(store.exportSelected(exportRoot), 201);
+        return json(await folders.pick());
+      }
+      if (method === 'POST' && path === '/api/export') {
+        const options = await readJson(request);
+        const { token, clear = false } = options;
+        if (typeof clear !== 'boolean' || (clear && !token) || Object.keys(options).some(key => !['token', 'clear'].includes(key))) {
+          throw new InputError('Choose a destination before clearing an export folder.');
+        }
+        const result = token === undefined ? store.exportSelected(exportRoot) : folders.publish(store, token, clear);
+        return json({ ...result, relativeFolder: relative(root, result.folder) }, 201);
       }
       if (method === 'POST' && path === '/api/archive-checked') {
         return json({ count: store.archiveChecked() });
@@ -187,7 +205,10 @@ export function createApp({
       json({ error: error instanceof InputError ? error.message : 'The app could not complete the request.' }, error.status ?? 500);
     }
   });
-  server.once('close', () => store.close());
+  server.once('close', () => {
+    store.close();
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  });
   return server;
 }
 

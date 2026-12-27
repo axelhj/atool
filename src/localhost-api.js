@@ -127,7 +127,7 @@ export function createAgentApi({ store, exportRoot = join(root, 'exports/localho
         title: source.cards.find(other => other.id === (edge.superior === card.id ? edge.subordinate : edge.superior)).title,
         direction: edge.superior === card.id ? 'subordinate' : 'superior', label: edge.label,
       }))),
-      images: source.images.filter(image => image.card_id === card.id).map(image => ({ id: image.id, name: image.name, bytes: source.imageBytes.get(image.id).toString('base64') })),
+      images: source.images.filter(image => image.card_id === card.id).map(image => ({ id: image.id, name: image.name, bytes: store.getImage(image.id).bytes.toString('base64') })),
     }));
     // Hash only in-memory content, before writing any export files. IDs never affect the hash.
     const contentHash = createHash('sha256').update(JSON.stringify(content)).digest('hex');
@@ -212,7 +212,7 @@ export function createAgentApi({ store, exportRoot = join(root, 'exports/localho
           const { source, cards } = cardsFor(stageNumber(id));
           const card = cards.find(card => card.title === title);
           const metadata = source.images.find(image => image.card_id === card?.id && String(image.id) === discriminator);
-          if (metadata) image = { bytes: source.imageBytes.get(metadata.id).toString('base64') };
+          if (metadata) return send(200, 'image/png', store.getImage(metadata.id).bytes);
         }
         if (!image) throw new InputError('Image not found.', 404);
         return send(200, 'image/png', Buffer.from(image.bytes, 'base64'));

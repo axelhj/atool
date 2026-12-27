@@ -1,13 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, unlinkSync, rmdirSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readdirSync, unlinkSync, rmdirSync } from 'node:fs';
+import { dirname, join, posix } from 'node:path';
 import {
   CARD_TYPES, COLUMNS, ROWS, InputError, inline, parseMarkdown,
   relationEdge, validateCard, validateRelation, writeMarkdown,
 } from './markdown.js';
-import { validatePng } from './png.js';
+import { LINKED_PNG_LIMIT, validatePng, validatePngBytes } from './png.js';
 import { linkedPngPaths, rewritePngLinks } from './png-links.js';
-import { linkedPngFile } from './project-images.js';
+import { discardImage, saveImage, readImage, readUpload } from './project-images.js';
+import { migrateImages } from './migrate-images.js';
 
 const CELL_COUNT = COLUMNS * ROWS;
 
@@ -72,7 +73,7 @@ function migrateBoard(db) {
   }
 }
 
-export function openStore(filename) {
+export function openStore(filename, imageDirectory = join(dirname(filename), 'images')) {
   const db = new DatabaseSync(filename);
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
   migrateBoard(db);
@@ -109,12 +110,6 @@ export function openStore(filename) {
       PRIMARY KEY (superior, subordinate, label),
       CHECK (superior <> subordinate)
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS images (
-      id INTEGER PRIMARY KEY,
-      card_id INTEGER NOT NULL REFERENCES cards(id),
-      name TEXT NOT NULL,
-      bytes BLOB NOT NULL
-    ) STRICT;
     CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS stages (id INTEGER PRIMARY KEY AUTOINCREMENT) STRICT;
     CREATE TABLE IF NOT EXISTS stage_cards (
@@ -129,14 +124,23 @@ export function openStore(filename) {
     db.exec('ALTER TABLE stage_cards ADD COLUMN selected INTEGER NOT NULL DEFAULT 0 CHECK (selected IN (0, 1))');
   }
 
+  try {
+    migrateImages(db, imageDirectory);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+
   function transaction(work) {
+    const created = [];
     db.exec('BEGIN IMMEDIATE');
     try {
-      const result = work();
+      const result = work(created);
       db.exec('COMMIT');
       return result;
     } catch (error) {
       db.exec('ROLLBACK');
+      for (const file of created) rmSync(file, { force: true });
       throw error;
     }
   }
@@ -155,8 +159,7 @@ export function openStore(filename) {
     return transaction(() => {
       const { version } = db.prepare('SELECT version FROM export_revision WHERE id = 1').get();
       if (exportCache?.version !== version) {
-        exportCache = { version, ...snapshot(), imageBytes: new Map(
-          db.prepare('SELECT id, bytes FROM images ORDER BY id').all().map(row => [row.id, Buffer.from(row.bytes)])) };
+        exportCache = { version, ...snapshot() };
       }
       return exportCache;
     });
@@ -316,11 +319,12 @@ export function openStore(filename) {
     });
   }
 
-  function importCards(files, imageDirectory) {
+  function importCards(files, scratch) {
     if (!Array.isArray(files) || !files.length || files.length > 500) {
       throw new InputError('Provide a batch of 1–500 Markdown files.');
     }
-    return transaction(() => {
+    const promoted = new Set();
+    const result = transaction(created => {
       const existing = new Map(db.prepare('SELECT id, title FROM cards').all().map(row => [row.title, row.id]));
       const seen = new Set();
       const candidates = new Map();
@@ -341,10 +345,11 @@ export function openStore(filename) {
           }
           const images = linkedPngPaths(card.text).map(path => {
             const hash = file.images && Object.hasOwn(file.images, path) ? file.images[path] : null;
-            if (!hash || !imageDirectory) {
+            if (!hash) {
               throw new InputError('Linked PNG “' + path + '” is missing. Import the folder containing the Markdown and PNG files together.');
             }
-            return { name: inline(posix.basename(path), 'PNG filename', 220), file: linkedPngFile(imageDirectory, hash) };
+            readUpload(scratch, imageDirectory, hash);
+            return { name: inline(posix.basename(path), 'PNG filename', 220), hash };
           });
           candidates.set(card.title, { card, entry, images });
         } catch (error) {
@@ -371,16 +376,25 @@ export function openStore(filename) {
         entry.cardId = insertCard(card);
         existing.set(title, entry.cardId);
       }
-      const insertImage = db.prepare('INSERT INTO images (card_id, name, bytes) VALUES (?, ?, ?)');
+      const insertImage = db.prepare('INSERT INTO images (card_id, name, path) VALUES (?, ?, ?)');
       for (const { card, entry, images } of candidates.values()) {
         for (const relation of card.relations) insertEdge(relationEdge(entry.cardId, existing.get(relation.title), relation));
-        for (const image of images) insertImage.run(entry.cardId, image.name, readFileSync(image.file));
+        for (const image of images) {
+          const bytes = readUpload(scratch, imageDirectory, image.hash);
+          const path = saveImage(imageDirectory, validatePngBytes(bytes, LINKED_PNG_LIMIT), created);
+          insertImage.run(entry.cardId, image.name, path);
+          promoted.add(path);
+        }
       }
       const receipt = { timestamp: new Date().toISOString(), entries };
       db.prepare(`INSERT INTO metadata VALUES ('receipt', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`)
         .run(JSON.stringify(receipt));
       return receipt;
     });
+    if (scratch) {
+      for (const path of promoted) discardImage(scratch, path);
+    }
+    return result;
   }
 
   function cellIds(cell, excluded = null) {
@@ -522,31 +536,41 @@ export function openStore(filename) {
     const name = inline(input?.name, 'PNG filename', 220);
     if (!/\.png$/i.test(name) || /[/\\]/.test(name)) throw new InputError('Expected a PNG filename.');
     const bytes = validatePng(input.data);
-    return transaction(() => {
+    return transaction(created => {
       getCard(id, true);
-      return Number(db.prepare('INSERT INTO images (card_id, name, bytes) VALUES (?, ?, ?)').run(id, name, bytes).lastInsertRowid);
+      const path = saveImage(imageDirectory, bytes, created);
+      return Number(db.prepare('INSERT INTO images (card_id, name, path) VALUES (?, ?, ?)').run(id, name, path).lastInsertRowid);
     });
   }
 
   function getImage(id) {
     const image = db.prepare('SELECT * FROM images WHERE id = ?').get(id);
     if (!image) throw new InputError('Image not found.', 404);
-    return image;
+    return { ...image, bytes: readImage(imageDirectory, image.path) };
   }
 
   function backfillLinkedImage(cardId, name, bytes) {
-    return Boolean(db.prepare(`INSERT INTO images (card_id, name, bytes)
-      SELECT ?, ?, ? WHERE NOT EXISTS (
-        SELECT 1 FROM images WHERE card_id = ? AND name = ? AND bytes = ?
-      )`).run(cardId, name, bytes, cardId, name, bytes).changes);
+    return transaction(created => {
+      getCard(cardId);
+      const path = saveImage(imageDirectory, validatePngBytes(bytes, LINKED_PNG_LIMIT), created);
+      return Boolean(db.prepare(`INSERT INTO images (card_id, name, path)
+        SELECT ?, ?, ? WHERE NOT EXISTS (
+          SELECT 1 FROM images WHERE card_id = ? AND name = ? AND path = ?
+        )`).run(cardId, name, path, cardId, name, path).changes);
+    });
   }
 
   function removeImage(cardId, imageId) {
-    transaction(() => {
+    const removed = transaction(() => {
       getCard(cardId, true);
-      if (!db.prepare('DELETE FROM images WHERE id = ? AND card_id = ?').run(imageId, cardId).changes) {
-        throw new InputError('Image not found on this card.', 404);
-      }
+      const row = db.prepare('DELETE FROM images WHERE id = ? AND card_id = ? RETURNING path').get(imageId, cardId);
+      if (!row) throw new InputError('Image not found on this card.', 404);
+      return row.path;
+    });
+    // Commit the detach first. Check again under a write lock in case another
+    // card (including an archived one) still needs the file.
+    transaction(() => {
+      if (!db.prepare('SELECT 1 FROM images WHERE path = ?').get(removed)) discardImage(imageDirectory, removed);
     });
   }
 

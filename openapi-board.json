@@ -781,7 +781,7 @@
     "/api/stages": {
       "post": {
         "summary": "Create a stage or add shared card references",
-        "description": "Null stageId creates a stage (201); an existing or previously removed ID creates or reuses that stage (200). Omit ids to use selected cards; cards keep their board positions.",
+        "description": "Null stageId creates the next stage (201). Any positive safe integer creates or reuses that numbered stage (200). Omit ids to use selected cards. Cards keep their board positions.",
         "responses": {
           "200": {
             "description": "Success",
@@ -976,7 +976,7 @@
     },
     "/api/import-image": {
       "post": {
-        "summary": "Store a PNG for subsequent import",
+        "summary": "Validate and temporarily stage a PNG until a card is accepted",
         "responses": {
           "201": {
             "description": "Success",
@@ -1028,7 +1028,7 @@
     "/api/export": {
       "post": {
         "summary": "Write selected cards and attachments to disk",
-        "description": "Writes structured Markdown, PNG attachments, and INDEX.md. Selected references are deduplicated.",
+        "description": "Writes structured Markdown, PNG attachments, and INDEX.md. Selected references are deduplicated. By default creates a subfolder under exports/. A picker token targets that folder directly. Existing files are preserved unless clear is true, which moves the previous folder into a sibling backup.",
         "responses": {
           "201": {
             "description": "Success",
@@ -1043,11 +1043,18 @@
                     "count": {
                       "type": "integer",
                       "minimum": 1
+                    },
+                    "relativeFolder": {
+                      "type": "string"
+                    },
+                    "backup": {
+                      "type": "string"
                     }
                   },
                   "required": [
                     "folder",
-                    "count"
+                    "count",
+                    "relativeFolder"
                   ]
                 }
               }
@@ -1070,7 +1077,17 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {}
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "clear": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -1126,6 +1143,60 @@
           },
           "default": {
             "description": "Invalid ID or card is not a member of this stage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/export-folder": {
+      "post": {
+        "summary": "Open the native macOS folder picker",
+        "description": "Returns a ten-minute token for a selected folder. Cancellation returns a null folder.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Selection or cancellation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "folder": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "token": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "required": [
+                    "folder"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Validation or request error; JSON error message.",
             "content": {
               "application/json": {
                 "schema": {

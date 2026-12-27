@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,9 +10,10 @@ import { CARD_TYPES, parseMarkdown } from '../markdown.js';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQCJj2HwADgAH+wUW+mwAAAABJRU5ErkJggg==';
 
-async function fixture(t, prepare) {
+async function fixture(t, prepare, picker) {
   const folder = await mkdtemp(join(tmpdir(), 'atool-test-'));
   const config = {
+    picker,
     database: join(folder, 'cards.sqlite'),
     exportRoot: join(folder, 'exports'),
     imageDirectory: join(folder, 'images'),
@@ -49,7 +50,7 @@ async function fixture(t, prepare) {
     assert.equal(response.status, expected, JSON.stringify(data));
     return data;
   }
-  return { request, raw, imageDirectory: config.imageDirectory, restart: async () => { await stop(); await start(); } };
+  return { request, raw, folder, database: config.database, imageDirectory: config.imageDirectory, restart: async () => { await stop(); await start(); } };
 }
 
 const seedNames = ['Plan', 'Plan Step', 'Policy', 'Issue', 'Article'].map(type => 'Example ' + type + '.md');
@@ -61,10 +62,11 @@ test('serves a separate board API contract with only frontend endpoints', async 
   assert.match(response.headers.get('content-type'), /application\/json/);
   const contract = await response.json();
   assert.equal(contract.openapi, '3.1.0');
-  assert.equal(Object.keys(contract.paths).length, 20);
+  assert.equal(Object.keys(contract.paths).length, 22);
   assert.ok(Object.keys(contract.paths).every(path => path.startsWith('/api/')));
   assert.ok(contract.paths['/api/cards/{id}'].patch);
   assert.ok(contract.paths['/api/stages'].post);
+  assert.ok(contract.paths['/api/export-folder'].post);
   assert.ok(!contract.paths['/exports']);
 });
 
@@ -109,7 +111,7 @@ test('copies and attaches relative PNG links during Markdown import', async t =>
   const upload = data => request('import-image', { method: 'POST', body: { data }, expected: 201 });
   const { hash } = await upload(png);
   assert.equal((await upload(png)).hash, hash);
-  assert.deepEqual(await readdir(imageDirectory), [hash + '.png']);
+  await assert.rejects(readdir(imageDirectory), { code: 'ENOENT' });
   const link = '../pictures/sample image.PNG';
   const text = '# Plan Image card\n---\n![Preview](<../pictures/sample image.PNG>)\n[Same](../pictures/sample%20image.PNG)\n![Reference][preview]\n\n[preview]: ../pictures/sample%20image.PNG';
   const { entries } = await request('import', { method: 'POST', body: { files: [
@@ -183,7 +185,7 @@ test('persists shared stage membership without moving or copying cards and valid
   assert.equal(state.cards.find(card => card.id === a).cell, 8);
   assert.equal(state.cards.find(card => card.id === a).title, 'Shared card');
   await post('stages', { stageId: null, ids: [a, 99999] }, 404);
-  assert.deepEqual(await post('stages', { stageId: 99999, ids: [a] }), { id: 99999, count: 1 });
+  assert.deepEqual(await post('stages', { stageId: 4, ids: [a] }), { id: 4, count: 1 });
   await post('stages', { stageId: '1', ids: [a] }, 400);
   await post('stages', { ids: [a] }, 400);
   await post('stages', { stageId: null, ids: [] }, 400);
@@ -191,7 +193,8 @@ test('persists shared stage membership without moving or copying cards and valid
   await post('stages', { stageId: 1, ids: [a] }, 404);
   await post('cards/' + a + '/archive', { archived: false });
   state = await request('state');
-  assert.deepEqual(state.stages, [{ id: 1, cardIds: [b, a], selectedCardIds: [] }, { id: 2, cardIds: [a, b], selectedCardIds: [] }]);
+  assert.deepEqual(state.stages, [{ id: 1, cardIds: [b, a], selectedCardIds: [] }, { id: 2, cardIds: [a, b], selectedCardIds: [] },
+    { id: 4, cardIds: [a], selectedCardIds: [] }]);
   assert.equal((await raw('/render-markdown.js')).status, 200);
 });
 
@@ -550,4 +553,85 @@ test('removes the position limit from an existing grid without changing its stag
   assert.deepEqual(state.cards.filter(card => card.cell === null).map(card => card.id), [9, 8]);
   await request('cards/8/move', { method: 'POST', body: { cell: 4 } });
   assert.equal((await request('state')).cards.find(card => card.id === 8).position, 7);
+});
+
+test('only accepted PNGs reach permanent storage and shared files survive until the last detach', async t => {
+  const { request, imageDirectory, database, restart } = await fixture(t);
+  const post = (path, body, expected = 201) => request(path, { method: 'POST', body, expected });
+  await post('import-image', { data: 'invalid' }, 400);
+  const { hash } = await post('import-image', { data: png });
+  const image = { name: 'image.md', text: '# Plan Broken\n- Related item: Absent subordinate has\n---\n![image](a.png)', images: { 'a.png': hash } };
+  const rejected = await post('import', { files: [image] }, 200);
+  assert.match(rejected.entries[0].error, /missing or rejected/);
+  await assert.rejects(readdir(imageDirectory), { code: 'ENOENT' });
+  const { id } = await post('cards/quick-add', {});
+  await post('cards/' + id + '/images', { name: 'bad.png', data: 'invalid' }, 400);
+  const a = await post('cards/' + id + '/images', { name: 'a.png', data: png });
+  const b = await post('cards/' + id + '/images', { name: 'b.png', data: png });
+  await restart();
+  const db = new DatabaseSync(database, { readOnly: true });
+  assert.deepEqual(db.prepare('PRAGMA table_info(images)').all().map(row => row.name), ['id', 'card_id', 'name', 'path']);
+  assert.deepEqual(db.prepare('SELECT path FROM images').all().map(row => row.path), Array(2).fill('images/' + hash + '.png'));
+  db.close();
+  await request('cards/' + id + '/images/' + a.id, { method: 'DELETE' });
+  assert.deepEqual(await readdir(imageDirectory), [hash + '.png']);
+  await request('cards/' + id + '/images/' + b.id, { method: 'DELETE' });
+  assert.deepEqual(await readdir(imageDirectory), []);
+});
+
+test('native export destinations require a picker, preserve conflicts and keep a recoverable backup when clearing', async t => {
+  let selected = null;
+  const { request, folder, imageDirectory } = await fixture(t, undefined, async () => selected);
+  const post = (path, body = {}, expected = 200) => request(path, { method: 'POST', body, expected });
+  const pick = () => post('export-folder');
+  assert.equal((await pick()).folder, null);
+  const { id } = await post('cards/quick-add', {}, 201);
+  await post('cards/' + id + '/selection', { selected: true });
+  await post('cards/' + id + '/images', { name: 'example.png', data: png }, 201);
+  const automatic = await post('export', {}, 201);
+  assert.match(automatic.relativeFolder, /exports\/cards-/);
+  selected = imageDirectory;
+  await post('export', { token: (await pick()).token, clear: true }, 400);
+  selected = join(folder, 'My destination');
+  await mkdir(selected);
+  await writeFile(join(selected, 'existing'), 'keep me');
+  await post('export', { folder: selected, clear: true }, 400);
+  await post('export', { clear: true }, 400);
+  await post('export', { token: 'forged' }, 400);
+  const first = await pick();
+  assert.equal(first.folder, await realpath(selected));
+  const result = await post('export', { token: first.token }, 201);
+  assert.equal(result.folder, first.folder);
+  assert.equal(await readFile(join(selected, 'existing'), 'utf8'), 'keep me');
+  assert.deepEqual(await readFile(join(selected, 'new-card.png')), Buffer.from(png, 'base64'));
+  await post('export', { token: first.token, clear: true }, 400);
+  const { token } = await pick();
+  await post('export', { token }, 409);
+  const { backup } = await post('export', { token, clear: true }, 201);
+  assert.equal(await readFile(join(backup, 'existing'), 'utf8'), 'keep me');
+  assert.deepEqual((await readdir(selected)).sort(), ['INDEX.md', 'new-card.md', 'new-card.png']);
+  const replaced = await pick();
+  await rename(selected, selected + '-old');
+  await mkdir(selected);
+  await post('export', { token: replaced.token, clear: true }, 409);
+});
+
+test('image migration rolls back on a damaged PNG without dropping any legacy bytes', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'atool-bad-png-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const database = join(folder, 'cards.sqlite');
+  const db = new DatabaseSync(database);
+  db.exec(`CREATE TABLE images (id INTEGER PRIMARY KEY, card_id INTEGER, name TEXT, bytes BLOB) STRICT;
+    CREATE TABLE cards (id INTEGER PRIMARY KEY, type TEXT, title TEXT, text TEXT, cell INTEGER, position INTEGER, selected INTEGER, archived INTEGER) STRICT;
+    INSERT INTO cards VALUES (1, 'Article', 'Preserve me', '', NULL, NULL, 0, 0);`);
+  const insert = db.prepare("INSERT INTO images VALUES (?, 1, 'example.png', ?)");
+  insert.run(1, Buffer.from(png, 'base64'));
+  insert.run(2, Buffer.from('broken'));
+  db.close();
+  assert.throws(() => createApp({ database }), /valid PNG/);
+  const reopened = new DatabaseSync(database, { readOnly: true });
+  assert.deepEqual(reopened.prepare('SELECT bytes FROM images ORDER BY id').all().map(row => Buffer.from(row.bytes)),
+    [Buffer.from(png, 'base64'), Buffer.from('broken')]);
+  reopened.close();
+  assert.deepEqual(await readdir(join(folder, 'images')), []);
 });

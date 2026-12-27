@@ -15,6 +15,9 @@ const actions = byId('actions');
 const openActions = byId('open-actions');
 const receiptPanel = byId('receipt');
 const status = byId('status');
+new ResizeObserver(() => {
+  status.style.top = toolbar.offsetHeight + 'px';
+}).observe(toolbar);
 const editor = byId('editor');
 const closeEditor = byId('close-editor');
 const editorStatus = byId('editor-status');
@@ -622,18 +625,36 @@ boardLayout.addEventListener('lostpointercapture', finishMarquee);
 window.addEventListener('scroll', updateMarquee, true);
 
 const cardMenu = element('div', undefined, 'card-context-menu');
-cardMenu.popover = 'auto';
+// Some browsers dispatch contextmenu before pointerup. Auto dismissal can
+// close the new menu on that same gesture. Dismiss on the next press instead.
+cardMenu.popover = 'manual';
+function closeCardMenu() {
+  if (cardMenu.matches(':popover-open')) cardMenu.hidePopover();
+}
+document.addEventListener('pointerdown', event => {
+  if (!cardMenu.contains(event.target)) closeCardMenu();
+}, true);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && cardMenu.matches(':popover-open')) {
+    closeCardMenu();
+    event.preventDefault();
+  }
+});
+cardMenu.addEventListener('focusout', event => {
+  if (event.relatedTarget && !cardMenu.contains(event.relatedTarget)) closeCardMenu();
+});
 cardMenu.setAttribute('aria-label', 'Card actions');
 let menuCardId;
 const moveItem = button('Move item to box', () => moveToBox(menuCardId));
 const moveSelectedItems = button('Move all selected items to box', () => moveToBox());
+const stageSelectedItems = button('Move all selected items to stage', () => moveToStage());
 const archiveSelectedItems = button('Archive selected', () => {
-  cardMenu.hidePopover();
+  closeCardMenu();
   archiveSelected();
 });
 cardMenu.append(moveItem, moveSelectedItems,
   button('Move item to stage', () => moveToStage(menuCardId)),
-  button('Move all selected items to stage', () => moveToStage()), archiveSelectedItems);
+  stageSelectedItems, archiveSelectedItems);
 document.body.append(cardMenu);
 
 boardLayout.addEventListener('contextmenu', event => {
@@ -644,7 +665,8 @@ boardLayout.addEventListener('contextmenu', event => {
   const hasSelection = selectedIds().size > 0;
   moveSelectedItems.disabled = !hasSelection;
   archiveSelectedItems.disabled = !hasSelection;
-  cardMenu.showPopover();
+  stageSelectedItems.disabled = !hasSelection;
+  if (!cardMenu.matches(':popover-open')) cardMenu.showPopover();
   const { width, height } = cardMenu.getBoundingClientRect();
   cardMenu.style.left = Math.max(0, Math.min(event.clientX, document.documentElement.clientWidth - width)) + 'px';
   cardMenu.style.top = Math.max(0, Math.min(event.clientY, document.documentElement.clientHeight - height)) + 'px';
@@ -654,25 +676,27 @@ boardLayout.addEventListener('contextmenu', event => {
 byId('move-selected-stage').addEventListener('click', () => moveToStage());
 
 function moveToStage(id) {
-  cardMenu.hidePopover();
+  closeCardMenu();
   const numbers = (state.stages ?? []).map(stage => stage.id);
-  const answer = window.prompt('Enter a stage number' + (numbers.length ? ' (' + numbers.join(', ') + ')' : '') +
-    ', or leave blank to create a new stage.');
+  const answer = window.prompt('Enter a positive stage number to create or reuse, or leave blank for the next number.' +
+    (numbers.length ? '\nExisting stages — ' + numbers.join(', ') : ''));
   if (answer === null) return;
   const stageId = answer.trim() === '' ? null : Number(answer);
-  if (stageId !== null && (!/^\d+$/.test(answer.trim()) || !numbers.includes(stageId))) {
-    report(status, 'Enter an existing stage number or leave blank for a new stage.', true);
+  if (stageId !== null && (!/^\d+$/.test(answer.trim()) || !Number.isSafeInteger(stageId) || stageId < 1)) {
+    report(status, 'Enter a positive whole number or leave blank for a new stage.', true);
     return;
   }
   run(async () => {
     const result = await api('stages', 'POST', { stageId, ...(id === undefined ? {} : { ids: [id] }) });
     await refresh();
-    report(status, 'Cards added to stage ' + result.id + '.');
+    report(status, result.count
+      ? result.count + (result.count === 1 ? ' card added' : ' cards added') + ' to stage ' + result.id + '.'
+      : 'Those cards are already in stage ' + result.id + '.');
   });
 }
 
 function moveToBox(id) {
-  cardMenu.hidePopover();
+  closeCardMenu();
   const limit = COLUMNS * ROWS;
   const answer = window.prompt('Enter a box number from 1 to ' + limit + ' (left to right, top to bottom).');
   if (answer === null) return;
@@ -884,7 +908,7 @@ openActions.addEventListener('click', () => setActions(actions.hidden, true));
 byId('close-actions').addEventListener('click', () => setActions(false, true));
 byId('close-receipt').addEventListener('click', () => { receiptPanel.hidden = true; });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.defaultPrevented || archive.open || cardViewer.open || imageViewer.open ||
+  if (event.key !== 'Escape' || event.defaultPrevented || exportDialog.open || archive.open || cardViewer.open || imageViewer.open ||
       cardFilter.matches(':popover-open') || cardMenu.matches(':popover-open')) return;
   const inEditor = editor.contains(event.target);
   if (!inEditor && !actions.hidden) setActions(false, true);
@@ -895,11 +919,57 @@ document.addEventListener('keydown', event => {
   event.preventDefault();
 });
 
+const exportDialog = byId('export-dialog');
+const exportStatus = byId('export-status');
+const exportStart = byId('export-start');
+const exportChoose = byId('export-choose');
+const clearFolder = byId('export-clear');
+let destination;
+
+function setDestination(selection) {
+  destination = selection;
+  byId('export-path').textContent = selection?.folder ?? 'New folder inside exports/';
+  clearFolder.checked = false;
+  byId('export-custom').hidden = !selection;
+  report(exportStatus, '');
+}
+
 byId('export').addEventListener('click', () => {
   setActions(false);
-  run(async () => {
-    const { folder, count } = await api('export', 'POST', {});
-    report(status, 'Exported ' + count + (count === 1 ? ' card' : ' cards') + ' to ' + folder);
+  setDestination(null);
+  byId('export-options').hidden = false;
+  exportStart.hidden = false;
+  exportDialog.showModal();
+});
+byId('export-default').addEventListener('click', () => setDestination(null));
+byId('export-close').addEventListener('click', () => exportDialog.close());
+exportDialog.addEventListener('cancel', event => {
+  if (exportStart.disabled) event.preventDefault();
+});
+
+function exportAction(task) {
+  const controls = exportDialog.querySelectorAll('button, input');
+  for (const control of controls) control.disabled = true;
+  run(task, exportStatus).finally(() => {
+    for (const control of controls) control.disabled = false;
+  });
+}
+exportChoose.addEventListener('click', () => exportAction(async () => {
+  const selection = await api('export-folder', 'POST', {});
+  if (selection.folder) setDestination(selection);
+}));
+exportStart.addEventListener('click', () => {
+  const clear = clearFolder.checked && Boolean(destination);
+  if (clear && !window.confirm('Move all contents of this folder to a sibling backup before exporting?\n\n' + destination.folder)) return;
+  exportAction(async () => {
+    report(exportStatus, 'Exporting…');
+    const result = await api('export', 'POST', destination ? { token: destination.token, clear } : {});
+    const message = 'Exported ' + result.count + (result.count === 1 ? ' card' : ' cards') + ' to ' + result.folder;
+    report(status, message);
+    report(exportStatus, message + (result.relativeFolder.startsWith('../') ? '' : '\nProject path — ' + result.relativeFolder)
+      + (result.backup ? '\nPrevious contents — ' + result.backup : ''));
+    byId('export-options').hidden = true;
+    exportStart.hidden = true;
   });
 });
 

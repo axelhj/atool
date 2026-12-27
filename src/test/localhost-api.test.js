@@ -16,7 +16,7 @@ test('same-server exports preserve snapshots, invalidate hashes, filter and arch
   const second = store.saveCard({ type: 'Issue', title: 'Gamma', text: 'delta' });
   const stage = store.addToStage(null, [first, second]).id;
   // This storage helper accepts already-validated bytes and lets the test assert exact byte preservation.
-  const bytes = Buffer.from('snapshot image bytes');
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQCJj2HwADgAH+wUW+mwAAAABJRU5ErkJggg==', 'base64');
   store.backfillLinkedImage(first, 'test.png', bytes);
   let server;
   async function start() {
@@ -78,7 +78,7 @@ test('same-server exports preserve snapshots, invalidate hashes, filter and arch
   assert.ok(existsSync(join(options.agentExportRoot, b.headers.get('x-export-id') + '.json')));
   const log = readFileSync(options.logFile, 'utf8');
   assert.ok(log.includes('anySearch'));
-  assert.ok(!log.includes('snapshot image bytes'));
+  assert.ok(!log.includes(bytes.toString('base64')));
   assert.ok(!log.includes(hash));
   assert.equal((await fetch(origin + '/api/state')).status, 200);
   assert.equal((await fetch(origin + '/')).status, 200);

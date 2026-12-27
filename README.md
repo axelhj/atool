@@ -26,14 +26,26 @@ Structured Markdown files can be dropped on the board or use **Actions → Impor
 Verify the Markdown drop and the relationship graph.
 ```
 
-THere are five different article types:
+There are five different article types:
 - `Plan`
 - `Plan step`
 - `Policy`
 - `Issue`
 - `Article`
 
-## Graph and storage
+## Attachments and backups
+
+The default store consists of `data/atool.sqlite` and `data/images/`. Stop the server and back up both together. Opening an older database validates each embedded PNG, verifies its file on disk, replaces the bytes with an `images/<sha256>.png` path relative to the database, and compacts SQLite. A validation failure aborts the image migration. Keep a copy of the original before upgrading.
+
+Pending Markdown uploads use a private temporary directory. Only accepted cards promote validated PNGs into permanent storage. Identical images share one file. Removing the last attachment removes that file. Archived cards keep their attachments. The server removes remaining temporary uploads on clean shutdown. The old project-level `images/` directory is no longer used.
+
+## Stages and folder exports
+
+Right-click a card to add it or the selection to a stage. Enter a positive number to create or reuse that stage, or leave the prompt blank for automatic numbering.
+
+**Actions → Export selected** writes a new folder under `exports/` by default. On macOS, **Choose folder** opens the system picker on the computer running Node. The picker grants a one-use selection lasting ten minutes. The export writes directly into the selected folder and stops on filename conflicts. **Clear folder first** requires confirmation and write access to the parent folder. It moves the previous folder into a sibling `.atool-backup-*` directory after preparing the export. The result shows the output and backup paths. Atool protects its own storage and source folders and blocks clearing home, standard personal folders and repository roots.
+
+## HTTP APIs
 
 The frontend's separate API contract is available at `GET /api/openapi.json` on the board listener, sourced from `openapi-board.json`. It describes only `/api/` endpoints. The consumer export/report contract remains at `/ext/openapi.json` on the same server.
 
@@ -43,6 +55,24 @@ The frontend's separate API contract is available at `GET /api/openapi.json` on 
 {"stageId":1,"search":"release checklist","anySearch":"linux windows","filter":{"cardType":["Plan","Article"]}}
 ```
 
-## Posting work reports
+## MCP server
 
-There is an agents api described at `/api/openapi.json` on the running api. It uses problem-description for errors; it is learnable by an agent.
+Start the board with `npm start`. Configure your MCP client to launch `node` with the absolute path to `src/mcp.js` as its argument. Use the same `PORT` environment variable as the board when overriding port 3210. For a Codex TOML configuration, replace the example path with this checkout's location.
+
+```toml
+[mcp_servers.atool]
+command = "node"
+args = ["/absolute/path/to/atool/src/mcp.js"]
+```
+
+The stdio server uses only the loopback `/ext` endpoints. Run `npm run --silent mcp` to start it from the project directory. Tool arguments follow the bundled `openapi.json` contract.
+
+| Tools | Result |
+| --- | --- |
+| `openapi` | Read the agent API contract. |
+| `exportStage`, `searchExport` | Create a persistent snapshot and return the export ID, content hash and HTML. Search supports `search`, `anySearch` and `filter.cardType`. |
+| `stageImage`, `exportImage` | Return an MCP PNG image using the exact card title and attachment ID. |
+| `createReport`, `createStageReport`, `createExportReport` | Create an Article from `description` and an optional `title`. Use the stage or export ID to target a group. |
+| `archiveExport` | Move the specified snapshot to `archived-exports/`. |
+
+Persistent agent snapshots keep their own image bytes outside SQLite so later edits and detaches leave published snapshots intact. Requests to `/ext`, including report text, are logged locally in `data/localhost-api.jsonl`.

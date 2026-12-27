@@ -80,6 +80,25 @@ Verify the Markdown drop and the relationship graph.</code></pre>
     </div>
   </main>
 
+  <dialog id="export-dialog" aria-labelledby="export-heading">
+    <header class="dialog-header">
+      <h2 id="export-heading">Export selected cards</h2>
+      <button id="export-close" type="button">Close</button>
+    </header>
+    <div id="export-options">
+      <p>Write Markdown, PNGs and INDEX.md to</p>
+      <p id="export-path"></p>
+      <button id="export-choose" type="button">Choose folder…</button>
+      <div id="export-custom" hidden>
+        <button id="export-default" type="button">Use default</button>
+        <label><input id="export-clear" type="checkbox"> Clear folder first and keep a backup</label>
+        <p>With clearing off, existing files are preserved. A name conflict stops the export.</p>
+      </div>
+    </div>
+    <p id="export-status" role="status"></p>
+    <button id="export-start" class="primary" type="button">Export</button>
+  </dialog>
+
   <dialog id="editor" aria-labelledby="editor-heading">
     <form id="card-form">
       <header class="dialog-header">
